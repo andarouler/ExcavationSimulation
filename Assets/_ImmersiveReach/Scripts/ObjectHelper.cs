@@ -29,6 +29,9 @@ public struct ObjectSamplePoint {
 
 public static class ObjectHelper
 {
+    // UnityEngine.Random only works on the main thread, the depth isolines are computed on a background thread
+    private static readonly System.Threading.ThreadLocal<System.Random> random = new(() => new System.Random());
+
     public static List<int> ObjectPoints(GameObject objectTested, Bounds objectBounds, int widthResolution, int heightResolution, int depthResolution)
     {
         List<int> objectPoints = new List<int>();
@@ -144,7 +147,8 @@ public static class ObjectHelper
 
     // Finds the depth isoline of a 3D object intersecting a sphere of given radius
     // marks the corresponding pixels in a 2D data array and returns the intersection points
-    public static List<ObjectSamplePoint> FindObjectDepthIsoline(GameObject gameObject, int[,] data, int width, int height, Vector3 sphereCenter, float sphereRadius, int isoValue)
+    // Takes the mesh data and transform matrix instead of the GameObject so it can run on a background thread
+    public static List<ObjectSamplePoint> FindObjectDepthIsoline(Vector3[] vertices, Vector2[] uvs, int[] triangles, Matrix4x4 localToWorld, int[,] data, int width, int height, Vector3 sphereCenter, float sphereRadius, int isoValue)
     {
         List<ObjectSamplePoint> allIntersectionPoints = new();
         float surfaceTolerance = 0.01f * sphereRadius; // Tighter tolerance for sharper lines
@@ -153,22 +157,12 @@ public static class ObjectHelper
         float innerSqrRadius = Mathf.Pow(sphereRadius - surfaceTolerance, 2);
         float outerSqrRadius = Mathf.Pow(sphereRadius + surfaceTolerance, 2);
         
-        MeshFilter meshFilter = gameObject.GetComponent<MeshFilter>();
-        if (meshFilter == null || meshFilter.mesh == null)
-            return allIntersectionPoints;
-            
-        Mesh mesh = meshFilter.mesh;
-        Vector3[] vertices = mesh.vertices;
-        Vector2[] uvs = mesh.uv;
-        Transform objectTransform = gameObject.transform;
-        
         // Process triangles for intersection
-        int[] triangles = mesh.triangles;
         for (int i = 0; i < triangles.Length; i += 3)
         {
-            Vector3 v1 = objectTransform.TransformPoint(vertices[triangles[i]]);
-            Vector3 v2 = objectTransform.TransformPoint(vertices[triangles[i+1]]);
-            Vector3 v3 = objectTransform.TransformPoint(vertices[triangles[i+2]]);
+            Vector3 v1 = localToWorld.MultiplyPoint3x4(vertices[triangles[i]]);
+            Vector3 v2 = localToWorld.MultiplyPoint3x4(vertices[triangles[i+1]]);
+            Vector3 v3 = localToWorld.MultiplyPoint3x4(vertices[triangles[i+2]]);
             
             // Calculate squared distances from sphere center
             float sqrDist1 = (v1 - sphereCenter).sqrMagnitude;
@@ -334,7 +328,7 @@ public static class ObjectHelper
                     newWorldPos += sphereRadius * uvDeltaMagnitude * tangent;
                     
                     // Add some variation to avoid perfect alignment
-                    float variation = Random.Range(-0.01f, 0.01f);
+                    float variation = (float)(random.Value.NextDouble() * 0.02 - 0.01);
                     newWorldPos += baseDirection * sphereRadius * variation;
                     
                     data[nx, ny] = isoValue;

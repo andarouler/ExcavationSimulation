@@ -350,7 +350,8 @@ public static class InstrumentHelper
             coneClosePoints[i] = new List<InstrumentSamplePoint>();
         }
         List<int> coneTriangles = coneMesh.triangles.ToList();
-        Vector3 coneTip = instrumentCone.transform.TransformPoint(coneMesh.vertices[0]);
+        Vector3[] coneVertices = coneMesh.vertices; // the getter copies the array on every access
+        Vector3 coneTip = instrumentCone.transform.TransformPoint(coneVertices[0]);
         Vector3 coneAxisDirection = instrumentCone.transform.TransformDirection(Vector3.forward);
 
         // Fill the coneClosePoints list with the instrument points close to each vertex of the cone
@@ -370,9 +371,9 @@ public static class InstrumentHelper
 
             for (int j = 0; j < coneTriangles.Count; j += 3)
             {
-                Vector3 vertex1 = instrumentCone.transform.TransformPoint(coneMesh.vertices[coneTriangles[j]]); // should be the tip (0)
-                Vector3 vertex2 = instrumentCone.transform.TransformPoint(coneMesh.vertices[coneTriangles[j + 1]]);
-                Vector3 vertex3 = instrumentCone.transform.TransformPoint(coneMesh.vertices[coneTriangles[j + 2]]);
+                Vector3 vertex1 = instrumentCone.transform.TransformPoint(coneVertices[coneTriangles[j]]); // should be the tip (0)
+                Vector3 vertex2 = instrumentCone.transform.TransformPoint(coneVertices[coneTriangles[j + 1]]);
+                Vector3 vertex3 = instrumentCone.transform.TransformPoint(coneVertices[coneTriangles[j + 2]]);
 
                 // Find the middle point between the vertex 2 and vertex 3
                 Vector3 triangleBaseMiddlePoint = (vertex2 + vertex3) / 2f;

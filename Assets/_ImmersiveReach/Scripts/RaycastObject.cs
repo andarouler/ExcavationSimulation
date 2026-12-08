@@ -15,6 +15,11 @@ public class RaycastObject
     public bool isObjectStudied = false;
     public int textureWidth;
     public int textureHeight;
+    // Mesh data cached on the main thread so the accessibility computation can run on a background thread
+    public readonly Vector3[] meshVertices;
+    public readonly int[] meshTriangles;
+    public readonly Vector2[] meshUVs;
+    public readonly int meshVertexCount;
 
     private Texture2D texture;
     private List<int> objectPoints;
@@ -37,6 +42,11 @@ public class RaycastObject
         depthResolution = Mathf.Min(Mathf.CeilToInt(objectSize.z * ppu), 1000);
         objectPoints = ObjectHelper.ObjectPoints(this.gameObject, objectBounds, widthResolution, heightResolution, depthResolution);
         colliderId = this.gameObject.GetComponent<Collider>().GetInstanceID();
+        Mesh mesh = this.gameObject.GetComponent<MeshFilter>().sharedMesh;
+        meshVertices = mesh.vertices;
+        meshTriangles = mesh.triangles;
+        meshUVs = mesh.uv;
+        meshVertexCount = mesh.vertexCount;
         initialMaterialColor = this.gameObject.GetComponent<Renderer>().material.color;
         initialTexture = (Texture2D)this.gameObject.GetComponent<Renderer>().material.mainTexture;
         this.scaleFactor = scaleFactor;

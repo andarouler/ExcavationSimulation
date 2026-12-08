@@ -84,6 +84,13 @@ public class GameManager : MonoBehaviour
     {
         StorePreviousValues();
 
+        // Keep XR input alive when the window loses focus (e.g. while putting the headset on)
+        InputSystem.settings.backgroundBehavior = InputSettings.BackgroundBehavior.IgnoreFocus;
+        if (!UnityEngine.XR.XRSettings.isDeviceActive && controller != null)
+        {
+            gameObject.AddComponent<Controller.DesktopControls>().Initialize(controller);
+        }
+
         // Initialize the input system
         try
         {
@@ -256,9 +263,10 @@ public class GameManager : MonoBehaviour
 
         if (usageScenario == UsageScenario.InstrumentPlacementPlanning)
         {
+            instrumentPlacementPlanning?.Update();
             if (isKeyboardPressed || isButtonPressed)
             {
-                instrumentPlacementPlanning?.Update();
+                instrumentPlacementPlanning?.PerformRaycastingFromController();
             }
         }
         else

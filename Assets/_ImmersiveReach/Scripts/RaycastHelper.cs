@@ -135,28 +135,23 @@ public static class RaycastHelper
             instrumentPoints[i] = point;
         }
 
-        float[] unreachabilityWeights = new float[instrumentPoints.Length];
-
         int objectSamplePointsCount = objectPoints.Length;
         var localInstrumentPoints = instrumentPoints; // using a copy because ref variables are not allowed in parallel loops not on the main thread
-        Parallel.ForEach(Partitioner.Create(0, raycastResults.Length), new ParallelOptions { MaxDegreeOfParallelism = Environment.ProcessorCount }, range =>
+        float[] unreachabilityWeights = ParallelAccumulate(raycastResults.Length, instrumentPoints.Length, (i, weights) =>
         {
-            for (int i = range.Item1; i < range.Item2; ++i)
+            RaycastHit hit = raycastResults[i];
+            if (hit.distance > 0) // check if the hit is not null
             {
-                RaycastHit hit = raycastResults[i];
-                if (hit.distance > 0) // check if the hit is not null
-                {
-                    int instrumentIndex = i / objectSamplePointsCount;
-                    int objectIndex = i % objectSamplePointsCount;
+                int instrumentIndex = i / objectSamplePointsCount;
+                int objectIndex = i % objectSamplePointsCount;
 
-                    Vector3 instrumentPoint = localInstrumentPoints[instrumentIndex].point;
-                    Vector3 rayOrigin = objectPoints[objectIndex].point;
-                    float maxHitDistance = Vector3.Distance(rayOrigin, instrumentPoint);
-                    // check if the hit is in front of the instrument point (i.e. the instrument point is not reachable) or behind it
-                    if (hit.distance <= maxHitDistance) 
-                    {
-                        unreachabilityWeights[instrumentIndex] += objectPoints[objectIndex].weight;
-                    }
+                Vector3 instrumentPoint = localInstrumentPoints[instrumentIndex].point;
+                Vector3 rayOrigin = objectPoints[objectIndex].point;
+                float maxHitDistance = Vector3.Distance(rayOrigin, instrumentPoint);
+                // check if the hit is in front of the instrument point (i.e. the instrument point is not reachable) or behind it
+                if (hit.distance <= maxHitDistance)
+                {
+                    weights[instrumentIndex] += objectPoints[objectIndex].weight;
                 }
             }
         });
@@ -187,70 +182,71 @@ public static class RaycastHelper
         Vector3 objectSize = raycastObject.objectBounds.size;
         int[,] textureZoneMap = raycastObject.GetTextureZoneMapScale1();
 
-        float[,] hitGrid = new float[width, height];
-        float[,] maxPotentialHitGrid = new float[width, height];
-        // max potential hits : number of hits for each texture coordinates, regardless of the raycast start point validity
-        // this is used to normalize the colors : will reflect the decreased accessibility on the result value
-        // note : by default, all points are valid, so when not using the validity of the raycast start points, maxPotentialHitGrid is equal to hitGrid
-
-        Parallel.ForEach(Partitioner.Create(0, raycastResults.Length), new ParallelOptions { MaxDegreeOfParallelism = Environment.ProcessorCount }, range =>
+        // Flat buffer indexed as x * height + y, accumulated per thread to avoid lost updates
+        float[] flatHitGrid = ParallelAccumulate(raycastResults.Length, width * height, (i, localHitGrid) =>
         {
-            for (int i = range.Item1; i < range.Item2; ++i)
+            if (raycastResults[i].colliderInstanceID == colliderId)
             {
-                if (raycastResults[i].colliderInstanceID == colliderId)
-                {
-                    T hit = raycastResults[i];
-                    Vector2 hitPointUV = hit.textureCoord;
-                    float x = hitPointUV.x * width;
-                    float y = hitPointUV.y * height;
-                    int xFloor = Mathf.FloorToInt(x);
-                    int yFloor = Mathf.FloorToInt(y);
-                    int xRound = Mathf.RoundToInt(x);
-                    int yRound = Mathf.RoundToInt(y);
-                    Vector2 squareUvBL = new(x-0.5f, y+0.5f);
-                    Vector2 squareUvTL = new(x-0.5f, y-0.5f);
-                    Vector2 squareUvTR = new(x+0.5f, y-0.5f);
-                    Vector2 squareUvBR = new(x+0.5f, y+0.5f);
-                    Vector2Int squarePixelBL = new(xRound-1, yRound);
-                    Vector2Int squarePixelTL = new(xRound-1, yRound-1);
-                    Vector2Int squarePixelTR = new(xRound, yRound-1);
-                    Vector2Int squarePixelBR = new(xRound, yRound);
-                    Vector2[] squareUvBoundaries = new Vector2[4] { squareUvBL, squareUvTL, squareUvTR, squareUvBR };
-                    Vector2Int[] squarePixelBoundaries = new Vector2Int[4] { squarePixelBL, squarePixelTL, squarePixelTR, squarePixelBR };
+                T hit = raycastResults[i];
+                Vector2 hitPointUV = hit.textureCoord;
+                float x = hitPointUV.x * width;
+                float y = hitPointUV.y * height;
+                int xFloor = Mathf.FloorToInt(x);
+                int yFloor = Mathf.FloorToInt(y);
+                int xRound = Mathf.RoundToInt(x);
+                int yRound = Mathf.RoundToInt(y);
+                Vector2 squareUvBL = new(x-0.5f, y+0.5f);
+                Vector2 squareUvTL = new(x-0.5f, y-0.5f);
+                Vector2 squareUvTR = new(x+0.5f, y-0.5f);
+                Vector2 squareUvBR = new(x+0.5f, y+0.5f);
+                Vector2Int squarePixelBL = new(xRound-1, yRound);
+                Vector2Int squarePixelTL = new(xRound-1, yRound-1);
+                Vector2Int squarePixelTR = new(xRound, yRound-1);
+                Vector2Int squarePixelBR = new(xRound, yRound);
+                // stackalloc instead of new[]: this runs once per hit, heap arrays here would create a lot of garbage
+                Span<Vector2> squareUvBoundaries = stackalloc Vector2[4] { squareUvBL, squareUvTL, squareUvTR, squareUvBR };
+                Span<Vector2Int> squarePixelBoundaries = stackalloc Vector2Int[4] { squarePixelBL, squarePixelTL, squarePixelTR, squarePixelBR };
+
+                // Calculate all surface values first
+                Span<float> surfaces = stackalloc float[4] {0f, 0f, 0f, 0f};
+                float totalSurface = 0f;
+                
+                for (int boundId=0; boundId<4; ++boundId) {
+                    Vector2 uv = squareUvBoundaries[boundId];
+                    Vector2Int pixel = squarePixelBoundaries[boundId];
                     
-                    // Calculate all surface values first
-                    float[] surfaces = new float[4] {0f, 0f, 0f, 0f};
-                    float totalSurface = 0f;
-                    
-                    for (int boundId=0; boundId<4; ++boundId) {
-                        Vector2 uv = squareUvBoundaries[boundId];
-                        Vector2Int pixel = squarePixelBoundaries[boundId];
-                        
-                        if (pixel.x >= 0 && pixel.x < width && pixel.y >= 0 && pixel.y < height && textureZoneMap[pixel.x, pixel.y] != -1)
-                        {
-                            surfaces[boundId] = Mathf.Abs(xRound - uv.x) * Mathf.Abs(yRound - uv.y);
-                            totalSurface += surfaces[boundId];
-                        }
+                    if (pixel.x >= 0 && pixel.x < width && pixel.y >= 0 && pixel.y < height && textureZoneMap[pixel.x, pixel.y] != -1)
+                    {
+                        surfaces[boundId] = Mathf.Abs(xRound - uv.x) * Mathf.Abs(yRound - uv.y);
+                        totalSurface += surfaces[boundId];
                     }
-                    
-                    // Now add normalized surfaces to in-bounds pixels
-                    for (int boundId=0; boundId<4; ++boundId) {
-                        Vector2Int pixel = squarePixelBoundaries[boundId];
-                        if (pixel.x >= 0 && pixel.x < width && pixel.y >= 0 && pixel.y < height && textureZoneMap[pixel.x, pixel.y] != -1)
+                }
+                
+                // Now add normalized surfaces to in-bounds pixels
+                for (int boundId=0; boundId<4; ++boundId) {
+                    Vector2Int pixel = squarePixelBoundaries[boundId];
+                    if (pixel.x >= 0 && pixel.x < width && pixel.y >= 0 && pixel.y < height && textureZoneMap[pixel.x, pixel.y] != -1)
+                    {
+                        // Normalize the surface so in-bounds pixels sum to 1
+                        float normalizedSurface = surfaces[boundId] / totalSurface;
+                        int samplePointIndex = i % rayOrigins.Length;
+                        if (rayOrigins[samplePointIndex].IsValid())
                         {
-                            // Normalize the surface so in-bounds pixels sum to 1
-                            float normalizedSurface = surfaces[boundId] / totalSurface;
-                            int samplePointIndex = i % rayOrigins.Length;
-                            if (rayOrigins[samplePointIndex].IsValid())
-                            {
-                                hitGrid[pixel.x, pixel.y] += normalizedSurface;
-                            }
-                            maxPotentialHitGrid[pixel.x, pixel.y] += normalizedSurface;
+                            localHitGrid[pixel.x * height + pixel.y] += normalizedSurface;
                         }
                     }
                 }
             }
         });
+
+        float[,] hitGrid = new float[width, height];
+        for (int x = 0; x < width; ++x)
+        {
+            for (int y = 0; y < height; ++y)
+            {
+                hitGrid[x, y] = flatHitGrid[x * height + y];
+            }
+        }
 
         hitGrid = FixDiscontinuitiesHitGrid(hitGrid, width, height, raycastObject);
         return hitGrid;
@@ -264,30 +260,22 @@ public static class RaycastHelper
         int colliderId = raycastObject.colliderId;
         Vector3 objectMin = raycastObject.objectBounds.min;
         Vector3 objectSize = raycastObject.objectBounds.size;
-        Mesh objectMesh = raycastObject.gameObject.GetComponent<MeshFilter>().mesh;
 
-        int[] hitCounts3D = new int[width * height * depth];
-        int[] maxPotentialHits3D = new int[width * height * depth];
-        int objectVerticesCount = objectMesh.vertices.Length;
+        int objectVerticesCount = raycastObject.meshVertexCount;
         float[] verticesGrid = new float[objectVerticesCount];
-        float[] maxPotentialVerticesGrid = new float[objectVerticesCount];
 
-        Parallel.ForEach(Partitioner.Create(0, raycastResults.Length), new ParallelOptions { MaxDegreeOfParallelism = Environment.ProcessorCount }, range =>
+        float[] hitCounts3D = ParallelAccumulate(raycastResults.Length, width * height * depth, (i, localHitCounts3D) =>
         {
-            for (int i = range.Item1; i < range.Item2; ++i)
+            if (raycastResults[i].colliderInstanceID == colliderId)
             {
-                if (raycastResults[i].colliderInstanceID == colliderId)
+                T hit = raycastResults[i];
+                int index = ObjectHelper.ObjectInWorldToTexture3DIndex(hit.point, objectMin, objectSize, width, height, depth);
+                if (index >= 0 && index < localHitCounts3D.Length)
                 {
-                    T hit = raycastResults[i];
-                    int index = ObjectHelper.ObjectInWorldToTexture3DIndex(hit.point, objectMin, objectSize, width, height, depth);
-                    if (index >= 0 && index < hitCounts3D.Length)
+                    int samplePointIndex = i % rayOrigins.Length;
+                    if (rayOrigins[samplePointIndex].IsValid())
                     {
-                        int samplePointIndex = i % rayOrigins.Length;
-                        if (rayOrigins[samplePointIndex].IsValid())
-                        {
-                            ++hitCounts3D[index];
-                        }
-                        ++maxPotentialHits3D[index];
+                        ++localHitCounts3D[index];
                     }
                 }
             }
@@ -317,12 +305,11 @@ public static class RaycastHelper
                     {
                         int nId = nx + ny * width + nz * width * height;
                         verticesGrid[vertexId] += hitCounts3D[nId];
-                        maxPotentialVerticesGrid[vertexId] += maxPotentialHits3D[nId];
                     }
                 }
             }
         }
-        float[,] hitGrid = VertexIntensityToTextureIntensity(verticesGrid, objectMesh, width, height);
+        float[,] hitGrid = VertexIntensityToTextureIntensity(verticesGrid, raycastObject.meshUVs, raycastObject.meshTriangles, width, height);
         hitGrid = FixDiscontinuitiesHitGrid(hitGrid, width, height, raycastObject);
         return hitGrid;
     }
@@ -335,45 +322,38 @@ public static class RaycastHelper
         int colliderId = raycastObject.colliderId;
         Vector3 objectMin = raycastObject.objectBounds.min;
         Vector3 objectSize = raycastObject.objectBounds.size;
-        Mesh objectMesh = raycastObject.gameObject.GetComponent<MeshFilter>().mesh;
 
-        int[] triangles = objectMesh.triangles;
-        float[] verticesGrid = new float[objectMesh.vertices.Length];
-        float[] maxPotentialVerticesGrid = new float[objectMesh.vertices.Length];
+        int[] triangles = raycastObject.meshTriangles;
 
-        Parallel.ForEach(Partitioner.Create(0, raycastResults.Length), new ParallelOptions { MaxDegreeOfParallelism = Environment.ProcessorCount }, range =>
+        float[] verticesGrid = ParallelAccumulate(raycastResults.Length, raycastObject.meshVertexCount, (i, localVerticesGrid) =>
         {
-            for (int i = range.Item1; i < range.Item2; ++i)
+            if (raycastResults[i].colliderInstanceID == colliderId)
             {
-                if (raycastResults[i].colliderInstanceID == colliderId)
+                T hit = raycastResults[i];
+                Vector3 barycentricCoord = hit.barycentricCoordinate;
+                int nearestVertexInTriangle = 0;
+                float maxWeight = barycentricCoord[0];
+                for (int v = 1; v < 3; ++v)
                 {
-                    T hit = raycastResults[i];
-                    Vector3 barycentricCoord = hit.barycentricCoordinate;
-                    int nearestVertexInTriangle = 0;
-                    float maxWeight = barycentricCoord[0];
-                    for (int v = 1; v < 3; ++v)
+                    if (barycentricCoord[v] > maxWeight)
                     {
-                        if (barycentricCoord[v] > maxWeight)
-                        {
-                            maxWeight = barycentricCoord[v];
-                            nearestVertexInTriangle = v;
-                        }
+                        maxWeight = barycentricCoord[v];
+                        nearestVertexInTriangle = v;
                     }
-                    int nearestVertexId = triangles[hit.triangleIndex * 3 + nearestVertexInTriangle];
-                    if (nearestVertexId >= 0 && nearestVertexId < verticesGrid.Length)
+                }
+                int nearestVertexId = triangles[hit.triangleIndex * 3 + nearestVertexInTriangle];
+                if (nearestVertexId >= 0 && nearestVertexId < localVerticesGrid.Length)
+                {
+                    int samplePointIndex = i % rayOrigins.Length;
+                    if (rayOrigins[samplePointIndex].IsValid())
                     {
-                        int samplePointIndex = i % rayOrigins.Length;
-                        if (rayOrigins[samplePointIndex].IsValid())
-                        {
-                            ++verticesGrid[nearestVertexId];
-                        }
-                        ++maxPotentialVerticesGrid[nearestVertexId];
+                        ++localVerticesGrid[nearestVertexId];
                     }
                 }
             }
         });
 
-        float[,] hitGrid = VertexIntensityToTextureIntensity(verticesGrid, objectMesh, width, height);
+        float[,] hitGrid = VertexIntensityToTextureIntensity(verticesGrid, raycastObject.meshUVs, raycastObject.meshTriangles, width, height);
         hitGrid = FixDiscontinuitiesHitGrid(hitGrid, width, height, raycastObject);
         return hitGrid;
     }
@@ -386,38 +366,60 @@ public static class RaycastHelper
         int colliderId = raycastObject.colliderId;
         Vector3 objectMin = raycastObject.objectBounds.min;
         Vector3 objectSize = raycastObject.objectBounds.size;
-        Mesh objectMesh = raycastObject.gameObject.GetComponent<MeshFilter>().mesh;
 
-        int[] triangles = objectMesh.triangles;
-        float[] verticesGrid = new float[objectMesh.vertices.Length];
-        float[] maxPotentialVerticesGrid = new float[objectMesh.vertices.Length];
+        int[] triangles = raycastObject.meshTriangles;
 
-        Parallel.ForEach(Partitioner.Create(0, raycastResults.Length), new ParallelOptions { MaxDegreeOfParallelism = Environment.ProcessorCount }, range =>
+        float[] verticesGrid = ParallelAccumulate(raycastResults.Length, raycastObject.meshVertexCount, (i, localVerticesGrid) =>
         {
-            for (int i = range.Item1; i < range.Item2; ++i)
+            if (raycastResults[i].colliderInstanceID == colliderId)
             {
-                if (raycastResults[i].colliderInstanceID == colliderId)
+                T hit = raycastResults[i];
+                Vector3 barycentricCoord = hit.barycentricCoordinate;
+                int triangleIndex = hit.triangleIndex;
+                for (int v = 0; v < 3; ++v)
                 {
-                    T hit = raycastResults[i];
-                    Vector3 barycentricCoord = hit.barycentricCoordinate;
-                    int triangleIndex = hit.triangleIndex;
-                    for (int v = 0; v < 3; ++v)
+                    int vertexId = triangles[triangleIndex * 3 + v];
+                    int samplePointIndex = i % rayOrigins.Length;
+                    if (rayOrigins[samplePointIndex].IsValid())
                     {
-                        int vertexId = triangles[triangleIndex * 3 + v];
-                        int samplePointIndex = i % rayOrigins.Length;
-                        if (rayOrigins[samplePointIndex].IsValid())
-                        {
-                            verticesGrid[vertexId] += barycentricCoord[v];
-                        }
-                        maxPotentialVerticesGrid[vertexId] += barycentricCoord[v];
+                        localVerticesGrid[vertexId] += barycentricCoord[v];
                     }
                 }
             }
         });
 
-        float[,] hitGrid = VertexIntensityToTextureIntensity(verticesGrid, objectMesh, width, height);
+        float[,] hitGrid = VertexIntensityToTextureIntensity(verticesGrid, raycastObject.meshUVs, raycastObject.meshTriangles, width, height);
         hitGrid = FixDiscontinuitiesHitGrid(hitGrid, width, height, raycastObject);
         return hitGrid;
+    }
+
+    // Runs accumulate(i, buffer) for i in [0, count) in parallel.
+    // Each worker writes into its own buffer, which are summed at the end: a shared buffer with += would lose updates between threads.
+    private static float[] ParallelAccumulate(int count, int bufferLength, Action<int, float[]> accumulate)
+    {
+        float[] result = new float[bufferLength];
+        object mergeLock = new();
+        Parallel.ForEach(Partitioner.Create(0, count), new ParallelOptions { MaxDegreeOfParallelism = Environment.ProcessorCount },
+            () => new float[bufferLength],
+            (range, _, localBuffer) =>
+            {
+                for (int i = range.Item1; i < range.Item2; ++i)
+                {
+                    accumulate(i, localBuffer);
+                }
+                return localBuffer;
+            },
+            localBuffer =>
+            {
+                lock (mergeLock)
+                {
+                    for (int k = 0; k < bufferLength; ++k)
+                    {
+                        result[k] += localBuffer[k];
+                    }
+                }
+            });
+        return result;
     }
 
     private static float[,] FixDiscontinuitiesHitGrid(float[,] hitGrid, int width, int height, RaycastObject raycastObject)
@@ -495,13 +497,10 @@ public static class RaycastHelper
     }
 
     // Helper method to convert a grid of vertex intensities to a grid of texture intensities
-    public static float[,] VertexIntensityToTextureIntensity(float[] vertexGrid, Mesh objectMesh, int textureWidth, int textureHeight)
+    public static float[,] VertexIntensityToTextureIntensity(float[] vertexGrid, Vector2[] uv, int[] triangles, int textureWidth, int textureHeight)
     {
         float[,] textureIntensity = new float[textureWidth, textureHeight];
         int[,] weights = new int[textureWidth, textureHeight];
-
-        Vector2[] uv = objectMesh.uv;
-        int[] triangles = objectMesh.triangles;
 
         for (int i = 0; i < triangles.Length; i += 3)
         {

@@ -57,8 +57,6 @@ public class AnatomicalAccessibilityExploration
     private Bounds aggregateBounds; // New variable to store the aggregate bounds of all objects
     private RaycastObject raycastObject;
     private List<RaycastObject> raycastObjects;
-    private NativeArray<RaycastHitWrapper> raycastResultsWrapper;
-    private readonly int numberOfThreads = System.Environment.ProcessorCount;
     private int widthResolution;
     private int heightResolution;
     private GameObject[] layerObjects; // GameObjects in the layer, excluding the object studied
@@ -73,9 +71,19 @@ public class AnatomicalAccessibilityExploration
     private bool reducedValidSampledPoints = false; // Store if the sampled positioned points have been reduced to avoid computing from points inside a layer object
     private readonly float particleSize = 0.005f;
     private GameObject instrumentCone;
-    
+
+    // Asynchronous computation: the raycast jobs run across frames and the accessibility texture is computed on a background thread,
+    // so the main thread (and therefore the VR rendering) is not blocked while computing
+    private JobHandle raycastJobHandle;
+    private bool raycastJobPending = false;
+    private Task<Color[][]> coloringTask;
+    private RaycastObject[] coloringTaskObjects;
+    private bool raycastRequested = false; // raycasting requested while a computation was running, started once it is done
+    private bool IsComputing => raycastJobPending || coloringTask != null;
+
     public void SetDisplayOnlyObjectStudied(bool value)
     {
+        WaitForPendingComputation();
         displayOnlyObjectStudied = value;
         ObjectHelper.UpdateDisplayOnlyObjectStudied(displayOnlyObjectStudied, layerObjects);
         // if true, we disable the collider of the non-displayed objects to move around more easily
@@ -87,6 +95,7 @@ public class AnatomicalAccessibilityExploration
 
     public void SetAccessibilityColoringValues(int value)
     {
+        WaitForPendingComputation();
         accessibilityColoringValues = value;
         TextureColoringHelper.SetColorPalette(accessibilityColoringValues);
         if (isActive)
@@ -97,6 +106,7 @@ public class AnatomicalAccessibilityExploration
     
     public void SetDrawIsoLines(bool value)
     {
+        WaitForPendingComputation();
         drawIsoLines = value;
         if (isActive)
         {
@@ -106,6 +116,7 @@ public class AnatomicalAccessibilityExploration
 
     public void SetSigmaGaussianSmoothing(float value)
     {
+        WaitForPendingComputation();
         sigmaGaussianSmoothing = value;
         RaycastHelper.SetGaussianKernel(sigmaGaussianSmoothing);
         if (isActive)
@@ -116,6 +127,7 @@ public class AnatomicalAccessibilityExploration
 
     public void SetAccessibilityAggregationMethod(AccessibilityAggregationMethod value)
     {
+        WaitForPendingComputation();
         accessibilityAggregationMethod = value;
         if (isActive)
         {
@@ -125,6 +137,7 @@ public class AnatomicalAccessibilityExploration
 
     public void SetPpu(int value)
     {
+        WaitForPendingComputation();
         ppu = value;
         if (colorEveryObject)
         {
@@ -146,7 +159,6 @@ public class AnatomicalAccessibilityExploration
         DisposeNativeArrays(false);
         raycastResults = new NativeArray<RaycastHit>(nbRaysTotal, Allocator.Persistent);
         raycastCommands = new NativeArray<RaycastCommand>(nbRaysTotal, Allocator.Persistent);
-        raycastResultsWrapper = new NativeArray<RaycastHitWrapper>(nbRaysTotal, Allocator.Persistent);
         raycastResultsAvailable = false;
         if (isActive)
         {
@@ -156,6 +168,7 @@ public class AnatomicalAccessibilityExploration
 
     public void SetInstrumentSamplingPoints(int value)
     {
+        WaitForPendingComputation();
         instrumentSamplingPoints = value;
         passedInstrumentSamplingPoints = value;
         ComputeRayLaunchPoints(true);
@@ -164,7 +177,6 @@ public class AnatomicalAccessibilityExploration
         raycastResults = new NativeArray<RaycastHit>(nbRaysTotal, Allocator.Persistent);
         raycastCommands = new NativeArray<RaycastCommand>(nbRaysTotal, Allocator.Persistent);
         rayOrigins = new NativeArray<InstrumentSamplePoint>(instrumentSamplingPoints, Allocator.Persistent);
-        raycastResultsWrapper = new NativeArray<RaycastHitWrapper>(nbRaysTotal, Allocator.Persistent);
         raycastResultsAvailable = false;
         if (isActive)
         {
@@ -174,6 +186,7 @@ public class AnatomicalAccessibilityExploration
 
     public void SetInstrumentSamplingMethod(InstrumentSamplingMethod value)
     {
+        WaitForPendingComputation();
         instrumentSamplingMethod = value;
         int previousInstrumentSamplingPoints = instrumentSamplingPoints;
         instrumentSamplingPoints = passedInstrumentSamplingPoints;
@@ -186,7 +199,6 @@ public class AnatomicalAccessibilityExploration
             raycastResults = new NativeArray<RaycastHit>(nbRaysTotal, Allocator.Persistent);
             raycastCommands = new NativeArray<RaycastCommand>(nbRaysTotal, Allocator.Persistent);
             rayOrigins = new NativeArray<InstrumentSamplePoint>(instrumentSamplingPoints, Allocator.Persistent);
-            raycastResultsWrapper = new NativeArray<RaycastHitWrapper>(nbRaysTotal, Allocator.Persistent);
         }
         raycastResultsAvailable = false;
         if (isActive)
@@ -197,6 +209,7 @@ public class AnatomicalAccessibilityExploration
 
     public void SetRotationAngle(float value)
     {
+        WaitForPendingComputation();
         rotationAngle = value;
         if (instrumentSamplingMethod == InstrumentSamplingMethod.ConeUniformSampling || instrumentSamplingMethod == InstrumentSamplingMethod.InstrumentSamplingWithRotations)
         {
@@ -210,7 +223,6 @@ public class AnatomicalAccessibilityExploration
                 raycastResults = new NativeArray<RaycastHit>(nbRaysTotal, Allocator.Persistent);
                 raycastCommands = new NativeArray<RaycastCommand>(nbRaysTotal, Allocator.Persistent);
                 rayOrigins = new NativeArray<InstrumentSamplePoint>(instrumentSamplingPoints, Allocator.Persistent);
-                raycastResultsWrapper = new NativeArray<RaycastHitWrapper>(nbRaysTotal, Allocator.Persistent);
             }
             raycastResultsAvailable = false;
             if (isActive)
@@ -222,6 +234,7 @@ public class AnatomicalAccessibilityExploration
 
     public void SetConeSamplingRotations(int value)
     {
+        WaitForPendingComputation();
         coneSamplingRotations = value;
         if (instrumentSamplingMethod == InstrumentSamplingMethod.InstrumentSamplingWithRotations)
         {
@@ -235,7 +248,6 @@ public class AnatomicalAccessibilityExploration
                 raycastResults = new NativeArray<RaycastHit>(nbRaysTotal, Allocator.Persistent);
                 raycastCommands = new NativeArray<RaycastCommand>(nbRaysTotal, Allocator.Persistent);
                 rayOrigins = new NativeArray<InstrumentSamplePoint>(instrumentSamplingPoints, Allocator.Persistent);
-                raycastResultsWrapper = new NativeArray<RaycastHitWrapper>(nbRaysTotal, Allocator.Persistent);
             }
             raycastResultsAvailable = false;
             if (isActive)
@@ -247,6 +259,7 @@ public class AnatomicalAccessibilityExploration
 
     public void SetMaxHitDistance(float value)
     {
+        WaitForPendingComputation();
         maxHitDistance = value;
         if (isActive)
         {
@@ -256,16 +269,17 @@ public class AnatomicalAccessibilityExploration
 
     public void SetVertexNeighborhoodRadius(int value)
     {
+        WaitForPendingComputation();
         vertexNeighborhoodRadius = value;
-        if (isActive && AccessibilityAggregationMethod.VertexNeighborhood == accessibilityAggregationMethod)
+        if (isActive && AccessibilityAggregationMethod.VertexNeighborhood == accessibilityAggregationMethod && raycastResultsAvailable)
         {
-            ComputeObjectsColoring();
-            ColorObjects();
+            StartColoringTask();
         }
     }
 
     public void SetColorEveryObject(bool value)
     {
+        WaitForPendingComputation();
         colorEveryObject = value;
         widthResolution = colorEveryObject ? Mathf.Min(Mathf.CeilToInt(aggregateBounds.size.x * ppu), 1000) : raycastObject.widthResolution;
         heightResolution = colorEveryObject? Mathf.Min(Mathf.CeilToInt(aggregateBounds.size.y * ppu), 1000) : raycastObject.heightResolution;
@@ -274,7 +288,6 @@ public class AnatomicalAccessibilityExploration
         raycastResults = new NativeArray<RaycastHit>(nbRaysTotal, Allocator.Persistent);
         raycastCommands = new NativeArray<RaycastCommand>(nbRaysTotal, Allocator.Persistent);
         rayOrigins = new NativeArray<InstrumentSamplePoint>(instrumentSamplingPoints, Allocator.Persistent);
-        raycastResultsWrapper = new NativeArray<RaycastHitWrapper>(nbRaysTotal, Allocator.Persistent);
         raycastResultsAvailable = false;
         if (!colorEveryObject)
         {
@@ -288,6 +301,7 @@ public class AnatomicalAccessibilityExploration
 
     public void SetReduceInvalidInstrumentPoints(bool value)
     {
+        WaitForPendingComputation();
         reduceInvalidInstrumentPoints = value;
         if (!reduceInvalidInstrumentPoints)
         {
@@ -301,13 +315,12 @@ public class AnatomicalAccessibilityExploration
                 raycastResults = new NativeArray<RaycastHit>(nbRaysTotal, Allocator.Persistent);
                 raycastCommands = new NativeArray<RaycastCommand>(nbRaysTotal, Allocator.Persistent);
                 rayOrigins = new NativeArray<InstrumentSamplePoint>(instrumentSamplingPoints, Allocator.Persistent);
-                raycastResultsWrapper = new NativeArray<RaycastHitWrapper>(nbRaysTotal, Allocator.Persistent);
             }
         }
         else
         {
             // using 1st option : we remove the points that are inside the layer objects, decreasing the number of points
-            // checking the number of points used for the sampling will be done in the next PerformRaycasting call (in ComputeRaycasting)
+            // checking the number of points used for the sampling will be done in the next PerformRaycasting call (in PositionInstrument)
             reducedValidSampledPoints = false;
         }
         raycastResultsAvailable = false;
@@ -319,6 +332,7 @@ public class AnatomicalAccessibilityExploration
 
     public void SetDisplayInstrumentPoints(bool value)
     {
+        WaitForPendingComputation();
         displayInstrumentPoints = value;
         if (isActive)
         {
@@ -342,6 +356,7 @@ public class AnatomicalAccessibilityExploration
 
     public void SetDisplayInstrumentObject(bool value)
     {
+        WaitForPendingComputation();
         displayInstrumentObject = value;
         if (isActive)
         {
@@ -351,6 +366,7 @@ public class AnatomicalAccessibilityExploration
 
     public void SetDisplayInstrumentCone(bool value)
     {
+        WaitForPendingComputation();
         displayInstrumentCone = value;
         if (isActive)
         {
@@ -375,6 +391,7 @@ public class AnatomicalAccessibilityExploration
 
     public void SetDrawColors(bool value)
     {
+        WaitForPendingComputation();
         drawColors = value;
         if (isActive)
         {
@@ -384,6 +401,7 @@ public class AnatomicalAccessibilityExploration
 
     public void SetTextureScaleFactor(int value)
     {
+        WaitForPendingComputation();
         textureScaleFactor = value;
         foreach (RaycastObject obj in raycastObjects)
         {
@@ -397,6 +415,7 @@ public class AnatomicalAccessibilityExploration
 
     public void SetIsActive(bool value)
     {
+        WaitForPendingComputation(value);
         isActive = value;
         if (isActive)
         {
@@ -408,6 +427,7 @@ public class AnatomicalAccessibilityExploration
         {
             ResetObjectsColoring();
             raycastResultsAvailable = false;
+            raycastRequested = false;
         }
     }
 
@@ -496,7 +516,6 @@ public class AnatomicalAccessibilityExploration
             raycastResults = new NativeArray<RaycastHit>(nbRaysTotal, Allocator.Persistent);
             raycastCommands = new NativeArray<RaycastCommand>(nbRaysTotal, Allocator.Persistent);
             rayOrigins = new NativeArray<InstrumentSamplePoint>(instrumentSamplingPoints, Allocator.Persistent);
-            raycastResultsWrapper = new NativeArray<RaycastHitWrapper>(nbRaysTotal, Allocator.Persistent);
         }
         catch (Exception e)
         {
@@ -506,6 +525,8 @@ public class AnatomicalAccessibilityExploration
 
     public void Update()
     {
+        UpdatePendingComputation();
+
         // Recalculate heatmap if the instrument position has changed
         if (isActive && continuousRaycasting && cameraTransform.position != previousInstrumentPosition)
         {
@@ -515,12 +536,15 @@ public class AnatomicalAccessibilityExploration
 
     public void Dispose()
     {
+        WaitForPendingComputation(false);
         DisposeNativeArrays();
     }
 
     // Dispose existing NativeArrays
     private void DisposeNativeArrays(bool disposeRayOrigins = true)
     {
+        // The running computation reads these arrays
+        WaitForPendingComputation();
         if (raycastResults.IsCreated)
         {
             raycastResults.Dispose();
@@ -533,23 +557,124 @@ public class AnatomicalAccessibilityExploration
         {
             rayOrigins.Dispose();
         }
-        if (raycastResultsWrapper.IsCreated)
-        {
-            raycastResultsWrapper.Dispose();
-        }
     }
 
-    // Perform raycasting and update the object's texture with the results
+    // Start raycasting and the update of the object's texture with the results
+    // Asynchronous: the results are applied in Update() once ready. If a computation is already running, a new one starts after it.
     public void PerformRaycasting()
     {
+        if (IsComputing)
+        {
+            raycastRequested = true;
+            return;
+        }
         // TestDiscontinuities();
         // TestZonesMapping();
         stopwatch.Restart();
         PositionInstrument();
-        ComputeRaycasting();
-        ComputeObjectsColoring();
-        ColorObjects();
+        ScheduleRaycasting();
         previousInstrumentPosition = cameraTransform.position;
+    }
+
+    // Advance the asynchronous computation: raycast jobs done -> start the texture computation -> texture computation done -> apply it
+    private void UpdatePendingComputation()
+    {
+        if (raycastJobPending && raycastJobHandle.IsCompleted)
+        {
+            CompleteRaycastJob();
+            StartColoringTask();
+        }
+        if (coloringTask != null && coloringTask.IsCompleted)
+        {
+            ApplyColoringTask(true);
+        }
+        if (raycastRequested && !IsComputing && isActive)
+        {
+            raycastRequested = false;
+            PerformRaycasting();
+        }
+    }
+
+    // Block until the running computation is done
+    // Needed before changing data the computation reads (native arrays, resolution, palette, kernel...)
+    private void WaitForPendingComputation(bool applyResults = true)
+    {
+        if (raycastJobPending)
+        {
+            CompleteRaycastJob();
+            if (applyResults)
+            {
+                StartColoringTask();
+            }
+        }
+        if (coloringTask != null)
+        {
+            try
+            {
+                coloringTask.Wait();
+            }
+            catch (AggregateException)
+            {
+                // logged in ApplyColoringTask
+            }
+            ApplyColoringTask(applyResults);
+        }
+    }
+
+    private void CompleteRaycastJob()
+    {
+        raycastJobHandle.Complete();
+        raycastJobPending = false;
+        raycastResultsAvailable = true;
+    }
+
+    // Compute the accessibility texture data and colors on a background thread
+    private void StartColoringTask()
+    {
+        // Copy the parameters so that changes on the main thread don't affect the running computation
+        RaycastObject[] objects = colorEveryObject ? raycastObjects.ToArray() : new[] { raycastObject };
+        AccessibilityAggregationMethod aggregationMethod = accessibilityAggregationMethod;
+        int neighborhoodRadius = vertexNeighborhoodRadius;
+        bool colors = drawColors;
+        bool isoLines = drawIsoLines;
+        // RaycastHitWrapper only wraps a RaycastHit, so the results can be reinterpreted instead of copied
+        NativeArray<RaycastHitWrapper> hits = raycastResults.Reinterpret<RaycastHitWrapper>();
+        NativeArray<InstrumentSamplePoint> origins = rayOrigins;
+
+        coloringTaskObjects = objects;
+        coloringTask = Task.Run(() =>
+        {
+            Color[][] objectsColors = new Color[objects.Length][];
+            for (int i = 0; i < objects.Length; ++i)
+            {
+                RaycastHelper.ComputeObjectTextureData(aggregationMethod, objects[i], hits, origins, neighborhoodRadius);
+                objectsColors[i] = TextureColoringHelper.ComputeObjectColors(objects[i], colors, isoLines);
+            }
+            return objectsColors;
+        });
+    }
+
+    // Upload the computed colors to the object textures (main thread only)
+    private void ApplyColoringTask(bool applyResults)
+    {
+        Task<Color[][]> task = coloringTask;
+        RaycastObject[] objects = coloringTaskObjects;
+        coloringTask = null;
+        coloringTaskObjects = null;
+
+        if (task.IsFaulted)
+        {
+            Debug.LogError("Error while computing the accessibility: " + task.Exception);
+            return;
+        }
+        if (!applyResults || !isActive)
+        {
+            return;
+        }
+        for (int i = 0; i < objects.Length; ++i)
+        {
+            objects[i].SetTexture(task.Result[i]);
+        }
         stopwatch.Stop();
         Debug.Log("Computation time : " + stopwatch.ElapsedMilliseconds + " ms");
     }
@@ -595,7 +720,7 @@ public class AnatomicalAccessibilityExploration
         if (reduceInvalidInstrumentPoints)
         {
             int currentNbRaysTotal = nbRaysTotal;
-            // if the sampled points have been reduced the last time ComputeRaycasting was called,
+            // if the sampled points have been reduced the last time PerformRaycasting was called,
             // we need to get back to the initial sampled points
             if (reducedValidSampledPoints)
             {
@@ -620,7 +745,6 @@ public class AnatomicalAccessibilityExploration
                 DisposeNativeArrays(false);
                 raycastResults = new NativeArray<RaycastHit>(nbRaysTotal, Allocator.Persistent);
                 raycastCommands = new NativeArray<RaycastCommand>(nbRaysTotal, Allocator.Persistent);
-                raycastResultsWrapper = new NativeArray<RaycastHitWrapper>(nbRaysTotal, Allocator.Persistent);
                 raycastResultsAvailable = false;
             }
         }
@@ -663,8 +787,8 @@ public class AnatomicalAccessibilityExploration
         }
     }
 
-    // Compute raycasting for all rays
-    private void ComputeRaycasting()
+    // Schedule the raycasting jobs for all rays
+    private void ScheduleRaycasting()
     {
         if (colorEveryObject)
         {
@@ -695,42 +819,12 @@ public class AnatomicalAccessibilityExploration
             debug = debug
         };
 
-        JobHandle jobHandle = raycastJob.Schedule(nbRaysTotal, 64);
-        jobHandle.Complete();
-
-        JobHandle handle = RaycastCommand.ScheduleBatch(raycastCommands, raycastResults, 1, 1, default(JobHandle));
-        handle.Complete();
-
-        // Convert raycast results for coloring
-        Parallel.ForEach(Partitioner.Create(0, raycastResults.Length), new ParallelOptions { MaxDegreeOfParallelism = numberOfThreads }, range =>
-        {
-            for (int i = range.Item1; i < range.Item2; ++i)
-            {
-                raycastResultsWrapper[i] = new RaycastHitWrapper(raycastResults[i]);
-            }
-        });
-        raycastResultsAvailable = true;
-    }
-
-    private void ComputeObjectsColoring()
-    {
-        if (!raycastResultsAvailable)
-        {
-            return;
-        }
-        if (colorEveryObject)
-        {
-            // We color all objects in the layer
-            for (int i = 0; i < raycastObjects.Count; ++i)
-            {
-                RaycastHelper.ComputeObjectTextureData(accessibilityAggregationMethod, raycastObjects[i], raycastResultsWrapper, rayOrigins, vertexNeighborhoodRadius);
-            }
-        }
-        else
-        {
-            // We color only the object studied
-            RaycastHelper.ComputeObjectTextureData(accessibilityAggregationMethod, raycastObject, raycastResultsWrapper, rayOrigins, vertexNeighborhoodRadius);
-        }
+        // Not completed here: UpdatePendingComputation() picks up the results once the jobs are done
+        JobHandle commandsHandle = raycastJob.Schedule(nbRaysTotal, 64);
+        raycastJobHandle = RaycastCommand.ScheduleBatch(raycastCommands, raycastResults, 512, 1, commandsHandle);
+        JobHandle.ScheduleBatchedJobs();
+        raycastJobPending = true;
+        raycastResultsAvailable = false;
     }
 
     private void ColorObjects()

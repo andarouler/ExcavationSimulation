@@ -52,13 +52,19 @@ public static class TextureColoringHelper
     // Color the object based on its current texture data
     public static void ColorObject(RaycastObject raycastObject, bool drawColors, bool drawIsoLines)
     {
+        raycastObject.SetTexture(ComputeObjectColors(raycastObject, drawColors, drawIsoLines));
+    }
+
+    // Compute the texture colors of the object without touching the Unity API, so it can run on a background thread
+    public static Color[] ComputeObjectColors(RaycastObject raycastObject, bool drawColors, bool drawIsoLines)
+    {
         int textureWidth = raycastObject.textureWidth;
         int textureHeight = raycastObject.textureHeight;
         Color[] textureColors = new Color[textureWidth * textureHeight];
         Color undrawnColor = raycastObject.GetInitialColor();
 
         ColorTexture(textureColors, raycastObject.GetTextureData(), textureWidth, textureHeight, drawIsoLines, drawColors, undrawnColor);
-        raycastObject.SetTexture(textureColors);
+        return textureColors;
     }
 
     // Set the texture colors based on the texture data

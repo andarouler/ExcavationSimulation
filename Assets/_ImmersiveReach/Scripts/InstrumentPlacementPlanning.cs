@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Threading.Tasks;
 using Unity.Burst;
 using Unity.Collections;
 using Unity.Jobs;
@@ -62,8 +63,23 @@ public class InstrumentPlacementPlanning
     private Renderer instrumentRenderer;
     private Color initialInstrumentColor;
 
+    // Asynchronous computation: the depth isolines are computed on a background thread and the raycast jobs run across frames,
+    // so the main thread (and therefore the VR rendering) is not blocked while computing
+    private Task<DepthIsolinesResult> isolinesTask;
+    private JobHandle raycastJobHandle;
+    private bool raycastJobPending = false;
+    private bool raycastRequested = false; // raycasting requested while a computation was running, started once it is done
+    private bool IsComputing => isolinesTask != null || raycastJobPending;
+
+    private class DepthIsolinesResult
+    {
+        public ObjectSamplePoint[] objectSamplePoints;
+        public Color[] textureColors;
+    }
+
     public void SetNbDepthLines(int value)
     {
+        WaitForPendingComputation();
         nbDepthLines = value;
         if (isActive)
         {
@@ -73,6 +89,7 @@ public class InstrumentPlacementPlanning
 
     public void SetTextureScaleFactor(int value)
     {
+        WaitForPendingComputation();
         textureScaleFactor = value;
         raycastObject.SetTextureScaleFactor(textureScaleFactor, isActive);
         textureData = new int[raycastObject.textureWidth, raycastObject.textureHeight];
@@ -84,6 +101,7 @@ public class InstrumentPlacementPlanning
 
     public void SetInstrumentSamplingPoints(int value)
     {
+        WaitForPendingComputation();
         instrumentSamplingPoints = value;
         passedInstrumentSamplingPoints = value;
         ComputeInstrumentPoints(true);
@@ -98,6 +116,7 @@ public class InstrumentPlacementPlanning
 
     public void SetRotationAngle(float value)
     {
+        WaitForPendingComputation();
         rotationAngle = value;
         if (instrumentSamplingMethod == InstrumentSamplingMethod.ConeUniformSampling || instrumentSamplingMethod == InstrumentSamplingMethod.InstrumentSamplingWithRotations)
         {
@@ -119,6 +138,7 @@ public class InstrumentPlacementPlanning
 
     public void SetConeSamplingRotations(int value)
     {
+        WaitForPendingComputation();
         coneSamplingRotations = value;
         if (instrumentSamplingMethod == InstrumentSamplingMethod.InstrumentSamplingWithRotations)
         {
@@ -140,6 +160,7 @@ public class InstrumentPlacementPlanning
 
     public void SetInstrumentSamplingMethod(InstrumentSamplingMethod value)
     {
+        WaitForPendingComputation();
         instrumentSamplingMethod = value;
         int previousInstrumentSamplingPoints = instrumentSamplingPoints;
         instrumentSamplingPoints = passedInstrumentSamplingPoints;
@@ -159,11 +180,13 @@ public class InstrumentPlacementPlanning
 
     public void SetMaxHitDistance(float value)
     {
+        WaitForPendingComputation();
         maxHitDistance = value;
     }
 
     public void SetReachabilityPercentage(int value)
     {
+        WaitForPendingComputation();
         reachabilityPercentage = value;
         if (isActive)
         {
@@ -173,6 +196,7 @@ public class InstrumentPlacementPlanning
 
     public void SetDisplayInstrumentObject(bool value)
     {
+        WaitForPendingComputation();
         displayInstrumentObject = value;
         if (isActive)
         {
@@ -182,6 +206,7 @@ public class InstrumentPlacementPlanning
 
     public void SetDisplayInstrumentCone(bool value)
     {
+        WaitForPendingComputation();
         displayInstrumentCone = value;
         if (isActive)
         {
@@ -197,6 +222,7 @@ public class InstrumentPlacementPlanning
 
     public void SetDisplayInstrumentPoints(bool value)
     {
+        WaitForPendingComputation();
         displayInstrumentPoints = value;
         if (isActive)
         {
@@ -220,6 +246,7 @@ public class InstrumentPlacementPlanning
 
     public void SetIsActive(bool value)
     {
+        WaitForPendingComputation(value);
         isActive = value;
         if (isActive)
         {
@@ -231,6 +258,7 @@ public class InstrumentPlacementPlanning
         {
             raycastObject.ResetMaterialToInitial();
             raycastResultsAvailable = false;
+            raycastRequested = false;
         }
         if (debug)
         {
@@ -306,7 +334,26 @@ public class InstrumentPlacementPlanning
         }
     }
 
+    // Called every frame: advances the asynchronous computation
     public void Update()
+    {
+        if (isolinesTask != null && isolinesTask.IsCompleted)
+        {
+            ApplyIsolinesTask(true);
+        }
+        if (raycastJobPending && raycastJobHandle.IsCompleted)
+        {
+            CompleteRaycastJob(true);
+        }
+        if (raycastRequested && !IsComputing && isActive)
+        {
+            raycastRequested = false;
+            PerformRaycasting();
+        }
+    }
+
+    // Called on submit: place the instrument towards the point of the object the controller points at
+    public void PerformRaycastingFromController()
     {
         //Ray ray = camera.ScreenPointToRay(screenCenter);
         // Use controller
@@ -322,32 +369,58 @@ public class InstrumentPlacementPlanning
         }
     }
 
+    // Start the computation: depth isolines (background thread) -> raycast jobs -> instrument reachability
+    // Asynchronous: the steps are advanced in Update(). If a computation is already running, a new one starts after it.
     public void PerformRaycasting()
     {
-        stopwatch.Restart();
-
         if (objectHit.collider == null)
         {
             return;
         }
+        if (IsComputing)
+        {
+            raycastRequested = true;
+            return;
+        }
 
-        FillDepthIsolines();
+        stopwatch.Restart();
         PositionInstrument();
-        ComputeRaycasting();
-        UpdateInstrumentReachability();
-        
-        stopwatch.Stop();
-        Debug.Log("Computation time : " + stopwatch.ElapsedMilliseconds + " ms");
+        StartIsolinesTask();
+    }
+
+    // Block until the running computation is done
+    // Needed before changing data the computation reads (native arrays, texture data, sample points...)
+    private void WaitForPendingComputation(bool applyResults = true)
+    {
+        if (isolinesTask != null)
+        {
+            try
+            {
+                isolinesTask.Wait();
+            }
+            catch (AggregateException)
+            {
+                // logged in ApplyIsolinesTask
+            }
+            ApplyIsolinesTask(applyResults);
+        }
+        if (raycastJobPending)
+        {
+            CompleteRaycastJob(applyResults);
+        }
     }
 
     public void Dispose()
     {
+        WaitForPendingComputation(false);
         DisposeNativeArrays();
     }
 
     // Dispose existing NativeArrays
     private void DisposeNativeArrays(bool disposeInstrumentSamplePoints = true)
     {
+        // The running computation reads these arrays
+        WaitForPendingComputation();
         if (raycastResults.IsCreated)
         {
             raycastResults.Dispose();
@@ -380,23 +453,34 @@ public class InstrumentPlacementPlanning
         VolumeSampler.Position(ref instrumentSamplePoints, sampledInstrumentPoints, instrument.position, instrument.rotation);
     }
 
-    private void FillDepthIsolines()
+    // Compute the depth isolines around the hit point on a background thread
+    private void StartIsolinesTask()
     {
-        if (objectHit.collider == null)
-        {
-            return;
-        }
-        
-        ResetTextureData();
+        // Copy everything the computation needs: Unity objects can't be accessed from a background thread
+        RaycastObject studiedObject = raycastObject;
+        Matrix4x4 localToWorld = raycastObject.gameObject.transform.localToWorldMatrix;
+        Vector2 objectHitPointUV = objectHit.textureCoord;
+        Vector3 hitPoint = objectHit.point;
+        int[,] data = textureData;
+        int depthLines = nbDepthLines;
+        float depthOffset = isoDepthOffset;
+        Color isolineColor = placementColor;
+        Color backgroundColor = initialInstrumentColor;
+
+        isolinesTask = Task.Run(() => ComputeDepthIsolines(studiedObject, localToWorld, objectHitPointUV, hitPoint, data, depthLines, depthOffset, isolineColor, backgroundColor));
+    }
+
+    private static DepthIsolinesResult ComputeDepthIsolines(RaycastObject studiedObject, Matrix4x4 localToWorld, Vector2 objectHitPointUV, Vector3 hitPoint,
+        int[,] textureData, int nbDepthLines, float isoDepthOffset, Color placementColor, Color initialInstrumentColor)
+    {
+        int textureWidth = studiedObject.textureWidth;
+        int textureHeight = studiedObject.textureHeight;
+        Array.Clear(textureData, 0, textureData.Length);
         List<ObjectSamplePoint> objectSamplePointsList = new();
 
-        Vector2 objectHitPointUV = objectHit.textureCoord;
-        int textureWidth = raycastObject.textureWidth;
-        int textureHeight = raycastObject.textureHeight;
         int x = (int)(objectHitPointUV.x * textureWidth);
         int y = (int)(objectHitPointUV.y * textureHeight);
         textureData[x, y] = 1;
-        Vector3 hitPoint = objectHit.point;
 
         // Fill depth isolines in textureData and objectSamplePointsList
         for (int i = 1; i <= nbDepthLines; ++i)
@@ -404,7 +488,8 @@ public class InstrumentPlacementPlanning
             float sphereRadius = i * isoDepthOffset / 2f;
             // Point weight decreases as we go further from the hit point
             float weight = 1f - 1f / nbDepthLines * (i - 1);
-            var depthPoints = ObjectHelper.FindObjectDepthIsoline(raycastObject.gameObject, textureData, textureWidth, textureHeight, hitPoint, sphereRadius, i + 1);
+            var depthPoints = ObjectHelper.FindObjectDepthIsoline(studiedObject.meshVertices, studiedObject.meshUVs, studiedObject.meshTriangles, localToWorld,
+                textureData, textureWidth, textureHeight, hitPoint, sphereRadius, i + 1);
             for (int j = 0; j < depthPoints.Count; ++j)
             {
                 depthPoints[j].SetWeight(weight);
@@ -414,19 +499,6 @@ public class InstrumentPlacementPlanning
         float weightHitPoint = objectSamplePointsList.Count > 0 ? objectSamplePointsList.Count : 1;
         objectSamplePointsList.Add(new ObjectSamplePoint(hitPoint, 1, weightHitPoint));
 
-        // Dispose existing NativeArrays
-        DisposeNativeArrays(false);
-        nbRaysTotal = instrumentSamplingPoints * objectSamplePointsList.Count;
-        raycastCommands = new NativeArray<RaycastCommand>(nbRaysTotal, Allocator.Persistent);
-        raycastResults = new NativeArray<RaycastHit>(nbRaysTotal, Allocator.Persistent);
-        objectSamplePoints = new NativeArray<ObjectSamplePoint>(objectSamplePointsList.ToArray(), Allocator.Persistent);
-        raycastResultsAvailable = false;
-
-        if (debug)
-        {
-            UpdateObjectPointsMesh();
-        }
-        
         // Color texture
         Color[] textureColors = new Color[textureWidth * textureHeight];
         for (int i = 0; i < textureWidth; ++i)
@@ -436,11 +508,45 @@ public class InstrumentPlacementPlanning
                 textureColors[i + j * textureWidth] = textureData[i, j] != 0 ? placementColor : initialInstrumentColor;
             }
         }
-        raycastObject.SetTexture(textureColors);
+
+        return new DepthIsolinesResult
+        {
+            objectSamplePoints = objectSamplePointsList.ToArray(),
+            textureColors = textureColors
+        };
     }
 
-    private void ComputeRaycasting()
+    // Isolines done: display them and schedule the raycast jobs (main thread)
+    private void ApplyIsolinesTask(bool applyResults)
     {
+        Task<DepthIsolinesResult> task = isolinesTask;
+        isolinesTask = null;
+        if (task.IsFaulted)
+        {
+            Debug.LogError("Error while computing the depth isolines: " + task.Exception);
+            return;
+        }
+        if (!applyResults || !isActive)
+        {
+            return;
+        }
+        DepthIsolinesResult result = task.Result;
+
+        // Dispose existing NativeArrays
+        DisposeNativeArrays(false);
+        nbRaysTotal = instrumentSamplingPoints * result.objectSamplePoints.Length;
+        raycastCommands = new NativeArray<RaycastCommand>(nbRaysTotal, Allocator.Persistent);
+        raycastResults = new NativeArray<RaycastHit>(nbRaysTotal, Allocator.Persistent);
+        objectSamplePoints = new NativeArray<ObjectSamplePoint>(result.objectSamplePoints, Allocator.Persistent);
+        raycastResultsAvailable = false;
+
+        if (debug)
+        {
+            UpdateObjectPointsMesh();
+        }
+
+        raycastObject.SetTexture(result.textureColors);
+
         RaycastJob raycastJob = new RaycastJob
         {
             instrumentSamplingPoints = instrumentSamplingPoints,
@@ -451,13 +557,26 @@ public class InstrumentPlacementPlanning
             debug = debug
         };
 
-        JobHandle raycastJobHandle = raycastJob.Schedule(nbRaysTotal, 64);
+        // Not completed here: Update() picks up the results once the jobs are done
+        JobHandle commandsHandle = raycastJob.Schedule(nbRaysTotal, 64);
+        raycastJobHandle = RaycastCommand.ScheduleBatch(raycastCommands, raycastResults, 512, 1, commandsHandle);
+        JobHandle.ScheduleBatchedJobs();
+        raycastJobPending = true;
+    }
+
+    // Raycast jobs done: compute and display the instrument reachability (main thread)
+    private void CompleteRaycastJob(bool applyResults)
+    {
         raycastJobHandle.Complete();
-
-        JobHandle handle = RaycastCommand.ScheduleBatch(raycastCommands, raycastResults, 1, 1, default);
-        handle.Complete();
-
+        raycastJobPending = false;
         raycastResultsAvailable = true;
+        if (!applyResults || !isActive)
+        {
+            return;
+        }
+        UpdateInstrumentReachability();
+        stopwatch.Stop();
+        Debug.Log("Computation time : " + stopwatch.ElapsedMilliseconds + " ms");
     }
 
     private void UpdateInstrumentReachability()
@@ -488,17 +607,6 @@ public class InstrumentPlacementPlanning
         if (displayInstrumentObject)
         {
             instrumentRenderer.enabled = true;
-        }
-    }
-
-    private void ResetTextureData()
-    {
-        for (int i = 0; i < raycastObject.textureWidth; i++)
-        {
-            for (int j = 0; j < raycastObject.textureHeight; j++)
-            {
-                textureData[i, j] = 0;
-            }
         }
     }
 
