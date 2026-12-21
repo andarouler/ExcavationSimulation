@@ -1,0 +1,28 @@
+// Writes the excavation mask (1 = removed). Voxel centres sit at index + 0.5.
+#pragma kernel Clear
+#pragma kernel Carve
+
+RWTexture3D<float> _Mask;  // format chosen at runtime (R8/R16/R32)
+uint3 _Size;
+int3 _Min;        // first voxel of the dispatch region
+float3 _Center;   // sphere centre in voxel units
+float _Radius;    // sphere radius in voxel units
+
+[numthreads(8, 8, 8)]
+void Clear(uint3 id : SV_DispatchThreadID)
+{
+    if (all(id < _Size))
+        _Mask[id] = 0;
+}
+
+[numthreads(8, 8, 8)]
+void Carve(uint3 id : SV_DispatchThreadID)
+{
+    int3 p = _Min + int3(id);
+    if (any(p < 0) || any(p >= int3(_Size)))
+        return;
+    // Anti-aliased edge: partial voxels on the sphere surface get fractional values
+    float v = saturate(_Radius - distance(float3(p) + 0.5, _Center) + 0.5);
+    if (v > 0)
+        _Mask[p] = max(_Mask[p], v);
+}

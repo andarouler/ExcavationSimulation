@@ -19,6 +19,7 @@ import numpy as np
 from PIL import Image
 from scipy import ndimage as ndi
 
+AIR_BORDER = 2  # voxels of value 0 around the block
 DTYPES = {"uint8": np.uint8, "uint16": np.uint16, "int16": np.int16, "float32": np.float32}
 
 
@@ -105,7 +106,8 @@ def build_block(vol, mask, args, rng):
 
     block = np.where(mask, vol, np.where(zone, halo, sediment))
     labels = np.where(mask, 1, np.where(zone, 2, 0)).astype(np.uint8)
-    return block, labels
+    # Air border: gives the block's outer faces a gradient, so they are lit like the rest of the surface
+    return np.pad(block, AIR_BORDER), np.pad(labels, AIR_BORDER)
 
 
 def write_volume(stem, data, element_type):
