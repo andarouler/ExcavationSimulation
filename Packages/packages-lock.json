@@ -12,6 +12,17 @@
       },
       "hash": "25a5fd212420688952ead9deba735357656278ec"
     },
+    "com.mlavik1.mingray": {
+      "version": "https://github.com/mlavik1/UnityVolumeRendering.git#3155da0787ec93b5bc477a4d020d8e40ca6b7b00",
+      "depth": 0,
+      "source": "git",
+      "dependencies": {
+        "com.unity.modules.imageconversion": "1.0.0",
+        "com.unity.modules.imgui": "1.0.0",
+        "com.unity.modules.jsonserialize": "1.0.0"
+      },
+      "hash": "3155da0787ec93b5bc477a4d020d8e40ca6b7b00"
+    },
     "com.unity.burst": {
       "version": "1.8.29",
       "depth": 0,
