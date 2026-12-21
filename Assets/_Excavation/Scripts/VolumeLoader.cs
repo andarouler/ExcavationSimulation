@@ -1,6 +1,9 @@
 using MingRay;
 using UnityEngine;
 using UnityEngine.InputSystem;
+using UnityEngine.XR.Interaction.Toolkit;
+using UnityEngine.XR.Interaction.Toolkit.Interactables;
+using UnityEngine.XR.Interaction.Toolkit.Transformers;
 using TransferFunction = MingRay.TransferFunction;
 
 // Spawns a direct volume rendering of the dataset as a child of this transform on start.
@@ -14,6 +17,8 @@ public class VolumeLoader : MonoBehaviour
     public TransferFunction xrayTransferFunction;
     [Tooltip("Gradient-based shading, makes surfaces look solid")]
     public bool lighting = true;
+    [Tooltip("Grip grabs, moves and rotates the block; both grips scale it")]
+    public bool grabbable = true;
 
     VolumeRenderedObject volume;
     public VolumeRenderedObject Volume => volume;
@@ -29,6 +34,8 @@ public class VolumeLoader : MonoBehaviour
         if (transferFunction != null)
             volume.SetTransferFunction(transferFunction);
         volume.SetLightingEnabled(lighting);
+        if (grabbable)
+            MakeGrabbable();
 
         if (xrayTransferFunction != null)
         {
@@ -41,6 +48,21 @@ public class VolumeLoader : MonoBehaviour
             };
             toggleXray.Enable();
         }
+    }
+
+    void MakeGrabbable()
+    {
+        // Collider first: the interactable collects child colliders when it is added
+        volume.meshRenderer.gameObject.AddComponent<BoxCollider>(); // unit cube = the block
+        gameObject.AddComponent<XRGeneralGrabTransformer>().allowTwoHandedScaling = true;
+        var grab = gameObject.AddComponent<XRGrabInteractable>();
+        grab.selectMode = InteractableSelectMode.Multiple;
+        grab.movementType = XRBaseInteractable.MovementType.Instantaneous;
+        grab.useDynamicAttach = true; // hold the block where it was grabbed, not at its centre
+        grab.throwOnDetach = false;
+        var body = GetComponent<Rigidbody>();
+        body.isKinematic = true;
+        body.useGravity = false;
     }
 
     void OnDestroy() => toggleXray?.Dispose();
