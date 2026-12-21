@@ -2,8 +2,9 @@ using UnityEngine;
 using UnityEngine.Experimental.Rendering;
 using UnityEngine.Rendering;
 
-// Owns the excavation mask (3D texture, same resolution as the dataset, 1 = removed) and
-// switches the volume to the excavation shader, which skips removed voxels.
+// Owns the excavation masks and switches the volume to the excavation shader, which skips removed voxels.
+// Each trigger stroke is one step: every voxel stores the step that removed it, so undo/redo only
+// moves currentStep and rebuilds the render mask. A new stroke after undo discards the undone steps.
 [DefaultExecutionOrder(100)] // after VolumeLoader has created the volume
 [RequireComponent(typeof(VolumeLoader))]
 public class ExcavationVolume : MonoBehaviour
@@ -11,10 +12,15 @@ public class ExcavationVolume : MonoBehaviour
     public Shader shader;
     public ComputeShader carveShader;
 
-    RenderTexture mask;
+    RenderTexture mask, steps;
     Transform box; // unit cube of the volume, texture coordinates = local position + 0.5
     Vector3Int size;
-    int clearKernel, carveKernel;
+    int clearKernel, carveKernel, resolveKernel, discardKernel;
+    int currentStep, lastStep;
+    bool inStroke;
+
+    public int CurrentStep => currentStep;
+    public int LastStep => lastStep;
 
     void Start()
     {
@@ -31,13 +37,29 @@ public class ExcavationVolume : MonoBehaviour
             filterMode = FilterMode.Bilinear,
         };
         mask.Create();
+        // ponytail: R16 caps the timeline at 65535 strokes
+        var stepFormat = SystemInfo.IsFormatSupported(GraphicsFormat.R16_UInt, GraphicsFormatUsage.LoadStore)
+            ? GraphicsFormat.R16_UInt : GraphicsFormat.R32_UInt;
+        steps = new RenderTexture(size.x, size.y, 0, stepFormat)
+        {
+            dimension = TextureDimension.Tex3D,
+            volumeDepth = size.z,
+            enableRandomWrite = true,
+            filterMode = FilterMode.Point,
+        };
+        steps.Create();
 
         clearKernel = carveShader.FindKernel("Clear");
         carveKernel = carveShader.FindKernel("Carve");
+        resolveKernel = carveShader.FindKernel("Resolve");
+        discardKernel = carveShader.FindKernel("Discard");
         carveShader.SetInts("_Size", size.x, size.y, size.z);
-        carveShader.SetTexture(clearKernel, "_Mask", mask);
-        carveShader.SetTexture(carveKernel, "_Mask", mask);
-        carveShader.Dispatch(clearKernel, Groups(size.x), Groups(size.y), Groups(size.z));
+        foreach (int k in new[] { clearKernel, carveKernel, resolveKernel, discardKernel })
+        {
+            carveShader.SetTexture(k, "_Mask", mask);
+            carveShader.SetTexture(k, "_Steps", steps);
+        }
+        DispatchAll(clearKernel);
 
         Material material = volume.meshRenderer.sharedMaterial;
         material.shader = shader;
@@ -62,11 +84,50 @@ public class ExcavationVolume : MonoBehaviour
 
         Vector3Int min = Vector3Int.FloorToInt(center - Vector3.one * (radius + 1f));
         int extent = Mathf.CeilToInt(2f * radius + 2f);
+        Vector3Int max = min + Vector3Int.one * extent;
+        if (max.x <= 0 || max.y <= 0 || max.z <= 0 || min.x >= size.x || min.y >= size.y || min.z >= size.z)
+            return; // outside the block: no empty steps on the timeline
+
+        if (!inStroke)
+        {
+            inStroke = true;
+            if (currentStep < lastStep)
+            {
+                carveShader.SetInt("_Step", currentStep);
+                DispatchAll(discardKernel);
+            }
+            lastStep = ++currentStep;
+        }
+        carveShader.SetInt("_Step", currentStep);
         carveShader.SetInts("_Min", min.x, min.y, min.z);
         carveShader.SetVector("_Center", center);
         carveShader.SetFloat("_Radius", radius);
         carveShader.Dispatch(carveKernel, Groups(extent), Groups(extent), Groups(extent));
     }
+
+    public void EndStroke() => inStroke = false;
+
+    public void Undo()
+    {
+        if (!inStroke && currentStep > 0)
+            ShowStep(currentStep - 1);
+    }
+
+    public void Redo()
+    {
+        if (!inStroke && currentStep < lastStep)
+            ShowStep(currentStep + 1);
+    }
+
+    // Shows the excavation as it was after the given step (0 = untouched block)
+    public void ShowStep(int step)
+    {
+        currentStep = Mathf.Clamp(step, 0, lastStep);
+        carveShader.SetInt("_Step", currentStep);
+        DispatchAll(resolveKernel);
+    }
+
+    void DispatchAll(int kernel) => carveShader.Dispatch(kernel, Groups(size.x), Groups(size.y), Groups(size.z));
 
     static int Groups(int n) => (n + 7) / 8;
 
@@ -78,5 +139,6 @@ public class ExcavationVolume : MonoBehaviour
         if (box != null)
             box.GetComponent<Renderer>().sharedMaterial.SetTexture("_MaskTex", null);
         mask.Release();
+        steps.Release();
     }
 }

@@ -2,7 +2,7 @@ using UnityEngine;
 using UnityEngine.InputSystem;
 
 // Sphere tool on the right controller: removes material while the trigger is held.
-// Left Y / X buttons grow / shrink the tool.
+// Left Y / X buttons grow / shrink the tool. Left trigger undoes, left grip redoes a stroke.
 // Sits on a sphere mesh whose scale shows the tool size.
 public class ExcavationTool : MonoBehaviour
 {
@@ -16,7 +16,7 @@ public class ExcavationTool : MonoBehaviour
     [Tooltip("Radius change per second while Y / X is held, relative")]
     public float resizeRate = 1f;
 
-    InputAction dig, grow, shrink;
+    InputAction dig, grow, shrink, undo, redo;
 
     void Start()
     {
@@ -40,6 +40,14 @@ public class ExcavationTool : MonoBehaviour
         shrink = new InputAction(binding: "<XRController>{LeftHand}/primaryButton");
         shrink.AddBinding("<Keyboard>/minus");
         shrink.Enable();
+        undo = new InputAction(binding: "<XRController>{LeftHand}/{TriggerButton}");
+        undo.AddBinding("<Keyboard>/z");
+        undo.performed += _ => target.Undo();
+        undo.Enable();
+        redo = new InputAction(binding: "<XRController>{LeftHand}/{GripButton}");
+        redo.AddBinding("<Keyboard>/y");
+        redo.performed += _ => target.Redo();
+        redo.Enable();
     }
 
     void Update()
@@ -52,6 +60,8 @@ public class ExcavationTool : MonoBehaviour
         }
         if (dig.IsPressed())
             target.Carve(transform.position, radius);
+        else if (dig.WasReleasedThisFrame())
+            target.EndStroke();
     }
 
     void OnDestroy()
@@ -59,5 +69,7 @@ public class ExcavationTool : MonoBehaviour
         dig?.Dispose();
         grow?.Dispose();
         shrink?.Dispose();
+        undo?.Dispose();
+        redo?.Dispose();
     }
 }
