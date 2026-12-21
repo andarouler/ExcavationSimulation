@@ -148,7 +148,8 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: c8b94f314bacbe84a8ba5ffcd6f783d6, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::VolumeLoader
-  dataset: {fileID: 5022602860645237092, guid: a634c5dceae8ccf47aa274a1b6086177, type: 3}
+  dataset: {fileID: 5022602860645237092, guid: cfa7817e403aea243aeb099c33f3769b, type: 3}
+  transferFunction: {fileID: 5022602860645237092, guid: 77aba299bd1d79349a06a0aa80bd1f9c, type: 3}
 --- !u!4 &247106446
 Transform:
   m_ObjectHideFlags: 0
@@ -495,13 +496,15 @@ MonoBehaviour:
   - High Fidelity
   - Performant
   - VR Lean
-  distances:
-  - 0
-  - 2
-  - 0.6
+  conditions:
+  - {x: 0, y: 0.4}
+  - {x: 2, y: 0.4}
+  - {x: 0.6, y: 0.4}
+  - {x: 0.9, y: 1}
   startDelay: 3
   warmup: 1
   duration: 4
+  spinDegreesPerSecond: 45
 --- !u!4 &1967353301
 Transform:
   m_ObjectHideFlags: 0

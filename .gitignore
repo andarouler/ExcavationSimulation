@@ -90,3 +90,7 @@ crashlytics-build.properties
 # CT Data
 *.nii.gz
 1_CT_HR.obj
+# Generated and downloaded test volumes
+/Assets/_Excavation/TestData/
+/Assets/_Excavation/TestData.meta
+/Tools/testdata/in/
