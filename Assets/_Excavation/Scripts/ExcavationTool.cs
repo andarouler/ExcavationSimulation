@@ -2,6 +2,7 @@ using UnityEngine;
 using UnityEngine.InputSystem;
 
 // Sphere tool on the right controller: removes material while the trigger is held.
+// Left Y / X buttons grow / shrink the tool.
 // Sits on a sphere mesh whose scale shows the tool size.
 public class ExcavationTool : MonoBehaviour
 {
@@ -11,8 +12,11 @@ public class ExcavationTool : MonoBehaviour
     public Vector3 tipOffset = new Vector3(0f, 0f, 0.06f);
     [Tooltip("Rig object the tool attaches to at start")]
     public string controllerName = "Right Controller";
+    public float minRadius = 0.005f, maxRadius = 0.1f;
+    [Tooltip("Radius change per second while Y / X is held, relative")]
+    public float resizeRate = 1f;
 
-    InputAction dig;
+    InputAction dig, grow, shrink;
 
     void Start()
     {
@@ -30,13 +34,30 @@ public class ExcavationTool : MonoBehaviour
         dig = new InputAction(binding: "<XRController>{RightHand}/{TriggerButton}");
         dig.AddBinding("<Keyboard>/space");
         dig.Enable();
+        grow = new InputAction(binding: "<XRController>{LeftHand}/secondaryButton");
+        grow.AddBinding("<Keyboard>/equals");
+        grow.Enable();
+        shrink = new InputAction(binding: "<XRController>{LeftHand}/primaryButton");
+        shrink.AddBinding("<Keyboard>/minus");
+        shrink.Enable();
     }
 
     void Update()
     {
+        float resize = (grow.IsPressed() ? 1f : 0f) - (shrink.IsPressed() ? 1f : 0f);
+        if (resize != 0f)
+        {
+            radius = Mathf.Clamp(radius * Mathf.Exp(resize * resizeRate * Time.deltaTime), minRadius, maxRadius);
+            transform.localScale = Vector3.one * radius * 2f;
+        }
         if (dig.IsPressed())
             target.Carve(transform.position, radius);
     }
 
-    void OnDestroy() => dig?.Dispose();
+    void OnDestroy()
+    {
+        dig?.Dispose();
+        grow?.Dispose();
+        shrink?.Dispose();
+    }
 }
