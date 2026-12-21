@@ -628,9 +628,8 @@ MonoBehaviour:
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::RenderBenchmark
   volume: {fileID: 247106446}
+  loader: {fileID: 247106445}
   qualityLevels:
-  - High Fidelity
-  - Performant
   - VR Lean
   conditions:
   - {x: 0, y: 0.4}

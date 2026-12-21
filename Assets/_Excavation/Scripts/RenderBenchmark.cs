@@ -7,13 +7,15 @@ using System.Text;
 using TMPro;
 using UnityEngine;
 
-// Runs every combination of quality level and condition (distance, volume edge length), records CPU/GPU frame times
+// Runs every combination of quality level, view (opaque / x-ray) and condition (distance, volume edge length), records CPU/GPU frame times
 // via FrameTimingManager, shows progress and results in front of the headset and writes a CSV
 // to Application.persistentDataPath. The volume is kept in front of the camera and spins,
 // so the result barely depends on where the user looks. Distance 0 = volume hidden (baseline).
 public class RenderBenchmark : MonoBehaviour
 {
     public Transform volume;
+    [Tooltip("Optional; also measures the x-ray transfer function, where rays rarely terminate early")]
+    public VolumeLoader loader;
     public string[] qualityLevels = { "High Fidelity", "Performant" };
     // x = distance to the camera in m (0 = volume hidden), y = volume edge length in m
     public Vector2[] conditions = { new(0f, 0.4f), new(2f, 0.4f), new(0.6f, 0.4f), new(0.9f, 1f) };
@@ -38,9 +40,10 @@ public class RenderBenchmark : MonoBehaviour
         var originalQuality = QualitySettings.GetQualityLevel();
         var originalPosition = volume.position;
         var originalScale = volume.localScale;
-        var csv = new StringBuilder("quality,distance_m,size_m,frames,frame_ms_median,frame_ms_p95,cpu_ms_median,cpu_ms_p95,gpu_ms_median,gpu_ms_p95\n");
+        var csv = new StringBuilder("quality,view,distance_m,size_m,frames,frame_ms_median,frame_ms_p95,cpu_ms_median,cpu_ms_p95,gpu_ms_median,gpu_ms_p95\n");
         var summary = new StringBuilder();
-        int run = 0, runs = qualityLevels.Length * conditions.Length;
+        var views = loader != null ? new[] { false, true } : new[] { false };
+        int run = 0, runs = qualityLevels.Length * views.Length * conditions.Length;
 
         for (float t = startDelay; t > 0f; t -= Time.unscaledDeltaTime)
         {
@@ -51,18 +54,21 @@ public class RenderBenchmark : MonoBehaviour
         foreach (var quality in qualityLevels)
         {
             int index = Array.IndexOf(QualitySettings.names, quality);
-            if (index < 0) { Debug.LogWarning($"Quality level '{quality}' not found"); run += conditions.Length; continue; }
+            if (index < 0) { Debug.LogWarning($"Quality level '{quality}' not found"); run += views.Length * conditions.Length; continue; }
             QualitySettings.SetQualityLevel(index, true);
 
+            foreach (bool xray in views)
             foreach (var condition in conditions)
             {
+                if (loader != null) loader.SetXray(xray);
+                string view = xray ? "xray" : "opaque";
                 float distance = condition.x;
                 string conditionName = distance > 0f ? $"{condition.y} m @ {distance} m" : "no volume";
                 run++;
                 currentDistance = distance;
                 volume.localScale = Vector3.one * condition.y;
                 volume.gameObject.SetActive(distance > 0f);
-                string label = $"{run}/{runs}  {quality}  {conditionName}";
+                string label = $"{run}/{runs}  {quality}  {view}  {conditionName}";
                 yield return new WaitForSecondsRealtime(warmup);
 
                 var frame = new List<double>();
@@ -82,8 +88,8 @@ public class RenderBenchmark : MonoBehaviour
                 }
 
                 csv.AppendLine(FormattableString.Invariant(
-                    $"{quality},{distance},{condition.y},{frame.Count},{Pct(frame, 0.5):F2},{Pct(frame, 0.95):F2},{Pct(cpu, 0.5):F2},{Pct(cpu, 0.95):F2},{Pct(gpu, 0.5):F2},{Pct(gpu, 0.95):F2}"));
-                summary.AppendLine($"{quality,-13} {conditionName,-14} {1000.0 / Pct(frame, 0.5),3:F0} fps  GPU {Pct(gpu, 0.5),4:F1} ms");
+                    $"{quality},{view},{distance},{condition.y},{frame.Count},{Pct(frame, 0.5):F2},{Pct(frame, 0.95):F2},{Pct(cpu, 0.5):F2},{Pct(cpu, 0.95):F2},{Pct(gpu, 0.5):F2},{Pct(gpu, 0.95):F2}"));
+                summary.AppendLine($"{quality,-13} {view,-6} {conditionName,-14} {1000.0 / Pct(frame, 0.5),3:F0} fps  GPU {Pct(gpu, 0.5),4:F1} ms");
             }
         }
 
@@ -91,6 +97,7 @@ public class RenderBenchmark : MonoBehaviour
         volume.position = originalPosition;
         volume.localScale = originalScale;
         volume.gameObject.SetActive(true);
+        if (loader != null) loader.SetXray(false);
         QualitySettings.SetQualityLevel(originalQuality, true);
 
         string path = Path.Combine(Application.persistentDataPath, $"benchmark_{DateTime.Now:yyyyMMdd_HHmmss}.csv");

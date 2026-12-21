@@ -11,11 +11,16 @@ public class ExcavationVolume : MonoBehaviour
 {
     public Shader shader;
     public ComputeShader carveShader;
+    [Tooltip("Smoothed density gradient mapped to layer-boundary strength 0..1 (normalised density units)")]
+    public float boundaryLo = 0.015f, boundaryHi = 0.03f;
 
-    RenderTexture mask, steps;
+    RenderTexture mask, steps, boundary, occupancy;
+    Material material;
+    Texture lastData, lastTF;
+    float lastBoundaryAlpha = -1f;
     Transform box; // unit cube of the volume, texture coordinates = local position + 0.5
     Vector3Int size;
-    int clearKernel, carveKernel, resolveKernel, discardKernel;
+    int clearKernel, carveKernel, resolveKernel, discardKernel, boundaryKernel, occupancyKernel;
     int currentStep, lastStep;
     bool inStroke;
 
@@ -61,9 +66,63 @@ public class ExcavationVolume : MonoBehaviour
         }
         DispatchAll(clearKernel);
 
-        Material material = volume.meshRenderer.sharedMaterial;
+        boundary = Create3D(size, GraphicsFormat.R8_UNorm, FilterMode.Bilinear);
+        var bricks = new Vector3Int((size.x + 7) / 8, (size.y + 7) / 8, (size.z + 7) / 8);
+        occupancy = Create3D(bricks, GraphicsFormat.R8_UNorm, FilterMode.Point);
+        boundaryKernel = carveShader.FindKernel("Boundary");
+        occupancyKernel = carveShader.FindKernel("Occupancy");
+        carveShader.SetInts("_BrickCount", bricks.x, bricks.y, bricks.z);
+        carveShader.SetTexture(boundaryKernel, "_Boundary", boundary);
+        carveShader.SetTexture(occupancyKernel, "_Boundary", boundary);
+        carveShader.SetTexture(occupancyKernel, "_Occupancy", occupancy);
+
+        material = volume.meshRenderer.sharedMaterial;
         material.shader = shader;
         material.SetTexture("_MaskTex", mask);
+        material.SetTexture("_BoundaryTex", boundary);
+        material.SetTexture("_OccupancyTex", occupancy);
+    }
+
+    static RenderTexture Create3D(Vector3Int size, GraphicsFormat format, FilterMode filter)
+    {
+        var rt = new RenderTexture(size.x, size.y, 0, format)
+        {
+            dimension = TextureDimension.Tex3D,
+            volumeDepth = size.z,
+            enableRandomWrite = true,
+            wrapMode = TextureWrapMode.Clamp,
+            filterMode = filter,
+        };
+        rt.Create();
+        return rt;
+    }
+
+    // MingRay assigns data and transfer function textures asynchronously, so watch the material
+    void Update()
+    {
+        var data = material.GetTexture("_DataTex");
+        var tf = material.GetTexture("_TFTex");
+        if (data == null || tf == null)
+            return;
+        if (data != lastData)
+        {
+            lastData = data;
+            lastTF = null;
+            carveShader.SetFloat("_BoundaryLo", boundaryLo);
+            carveShader.SetFloat("_BoundaryHi", boundaryHi);
+            carveShader.SetTexture(boundaryKernel, "_Data", data);
+            carveShader.SetTexture(occupancyKernel, "_Data", data);
+            DispatchAll(boundaryKernel);
+        }
+        float boundaryAlpha = material.GetFloat("_BoundaryAlpha");
+        if (tf != lastTF || boundaryAlpha != lastBoundaryAlpha)
+        {
+            lastTF = tf;
+            lastBoundaryAlpha = boundaryAlpha;
+            carveShader.SetFloat("_BoundaryAlpha", boundaryAlpha);
+            carveShader.SetTexture(occupancyKernel, "_TF", tf);
+            carveShader.Dispatch(occupancyKernel, (occupancy.width + 3) / 4, (occupancy.height + 3) / 4, (occupancy.volumeDepth + 3) / 4);
+        }
     }
 
     // Smallest single-channel format the GPU can filter and read/write from compute (R8 often cannot)
@@ -137,8 +196,14 @@ public class ExcavationVolume : MonoBehaviour
             return;
         // Unbind before releasing, otherwise the last frame binds a released texture
         if (box != null)
-            box.GetComponent<Renderer>().sharedMaterial.SetTexture("_MaskTex", null);
+        {
+            material.SetTexture("_MaskTex", null);
+            material.SetTexture("_BoundaryTex", null);
+            material.SetTexture("_OccupancyTex", null);
+        }
         mask.Release();
         steps.Release();
+        boundary.Release();
+        occupancy.Release();
     }
 }

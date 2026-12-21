@@ -15,6 +15,8 @@ public class VolumeLoader : MonoBehaviour
     public TransferFunction transferFunction;
     [Tooltip("Optional; toggled with the right controller's B button or X on the keyboard")]
     public TransferFunction xrayTransferFunction;
+    [Tooltip("Opacity of sediment layer boundaries in the x-ray view (0 = off)")]
+    public float xrayLayerAlpha = 0.15f;
     [Tooltip("Gradient-based shading, makes surfaces look solid")]
     public bool lighting = true;
     [Tooltip("Grip grabs, moves and rotates the block; both grips scale it")]
@@ -41,13 +43,16 @@ public class VolumeLoader : MonoBehaviour
         {
             toggleXray = new InputAction(binding: "<XRController>{RightHand}/secondaryButton");
             toggleXray.AddBinding("<Keyboard>/x");
-            toggleXray.performed += _ =>
-            {
-                xray = !xray;
-                volume.SetTransferFunction(xray ? xrayTransferFunction : transferFunction);
-            };
+            toggleXray.performed += _ => SetXray(!xray);
             toggleXray.Enable();
         }
+    }
+
+    public void SetXray(bool on)
+    {
+        xray = on && xrayTransferFunction != null;
+        volume.SetTransferFunction(xray ? xrayTransferFunction : transferFunction);
+        volume.meshRenderer.sharedMaterial.SetFloat("_BoundaryAlpha", xray ? xrayLayerAlpha : 0f);
     }
 
     void MakeGrabbable()

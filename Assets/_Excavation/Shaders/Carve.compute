@@ -5,6 +5,8 @@
 #pragma kernel Carve
 #pragma kernel Resolve
 #pragma kernel Discard
+#pragma kernel Boundary
+#pragma kernel Occupancy
 
 RWTexture3D<float> _Mask;  // format chosen at runtime (R8/R16/R32)
 RWTexture3D<uint> _Steps;  // R16_UInt or R32_UInt
@@ -55,4 +57,61 @@ void Discard(uint3 id : SV_DispatchThreadID)
 {
     if (all(id < _Size) && _Steps[id] > _Step)
         _Steps[id] = 0;
+}
+
+// ---- Rendering helpers, rebuilt when the data or the transfer function changes ----
+Texture3D<float> _Data;            // normalised density
+Texture2D<float4> _TF;             // 1D transfer function (v = 0)
+SamplerState my_linear_clamp_sampler;
+RWTexture3D<float> _Boundary;      // R8: sediment layer boundaries
+RWTexture3D<float> _Occupancy;     // R8: one value per 8^3 brick
+uint3 _BrickCount;
+float _BoundaryLo, _BoundaryHi;    // smoothed gradient magnitude mapped to 0..1
+float _BoundaryAlpha;
+
+float Box3(int3 p)
+{
+    float s = 0;
+    for (int z = -1; z <= 1; z++)
+    for (int y = -1; y <= 1; y++)
+    for (int x = -1; x <= 1; x++)
+        s += _Data.Load(int4(clamp(p + int3(x, y, z), 0, int3(_Size) - 1), 0));
+    return s / 27.0;
+}
+
+// Gradient of the 3x3x3-smoothed density: layer steps survive, voxel noise mostly does not
+[numthreads(8, 8, 8)]
+void Boundary(uint3 id : SV_DispatchThreadID)
+{
+    if (any(id >= _Size))
+        return;
+    int3 p = int3(id);
+    float3 g = float3(Box3(p + int3(1, 0, 0)) - Box3(p - int3(1, 0, 0)),
+                      Box3(p + int3(0, 1, 0)) - Box3(p - int3(0, 1, 0)),
+                      Box3(p + int3(0, 0, 1)) - Box3(p - int3(0, 0, 1)));
+    _Boundary[id] = saturate((length(g) - _BoundaryLo) / (_BoundaryHi - _BoundaryLo));
+}
+
+// A brick is occupied if any voxel it filters from (one voxel margin) can be visible
+[numthreads(4, 4, 4)]
+void Occupancy(uint3 id : SV_DispatchThreadID)
+{
+    if (any(id >= _BrickCount))
+        return;
+    int3 lo = max(int3(id) * 8 - 1, 0);
+    int3 hi = min(int3(id) * 8 + 9, int3(_Size));
+    float occupied = 0;
+    for (int z = lo.z; z < hi.z && occupied == 0; z++)
+    for (int y = lo.y; y < hi.y && occupied == 0; y++)
+    for (int x = lo.x; x < hi.x; x++)
+    {
+        int3 p = int3(x, y, z);
+        float a = _TF.SampleLevel(my_linear_clamp_sampler, float2(_Data.Load(int4(p, 0)), 0), 0).a;
+        if (a > 0 || _Boundary[p] * _BoundaryAlpha > 0)
+        {
+            occupied = 1;
+            break;
+        }
+    }
+    _Occupancy[id] = occupied;
 }

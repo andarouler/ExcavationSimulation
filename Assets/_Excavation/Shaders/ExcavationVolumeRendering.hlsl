@@ -1,13 +1,14 @@
 // Derived from MingRay (formerly UnityVolumeRendering) VolumeRendering.hlsl
 // Copyright (c) 2019 Matias Lavik, MIT License (see Packages/com.mlavik1.mingray/LICENSE.md)
-// Changes: excavation mask (_MaskTex) skips removed voxels and shades the cut surfaces.
+// Changes: excavation mask (_MaskTex) skips removed voxels and shades the cut surfaces; empty 8^3 bricks
+// (_OccupancyTex) are skipped; optional layer-boundary overlay (_BoundaryTex); lighting only for visible samples.
 
 
 #include "Packages/com.mlavik1.mingray/Runtime/Shaders/Include/TricubicSampling.cginc"
 #include "Packages/com.mlavik1.mingray/Runtime/Shaders/Include/BackwardsCompatibility.hlsl"
 
 #define AMBIENT_LIGHTING_FACTOR 0.2
-#define JITTER_FACTOR 5.0
+#define JITTER_FACTOR 1.0 // MingRay uses 5 steps; one step hides banding without a noisy, shimmering surface
 
 struct volrend_result
 {
@@ -40,6 +41,17 @@ Texture3D _MaskTex;           SamplerState sampler_MaskTex;
 float getMask(float3 pos)
 {
     return _MaskTex.SampleLevel(sampler_MaskTex, pos, 0).r;
+}
+
+// 1 per 8^3 brick that can contribute under the current transfer function, 0 = skip
+Texture3D _OccupancyTex;
+// Sediment layer boundaries (smoothed gradient magnitude, 0..1) and their opacity (0 = off)
+Texture3D _BoundaryTex;       SamplerState sampler_BoundaryTex;
+float _BoundaryAlpha;
+
+bool isBrickEmpty(float3 pos)
+{
+    return _OccupancyTex.Load(int4(int3(pos * _TextureSize) >> 3, 0)).r == 0;
 }
 
 bool IsCutout(float3 currPos)
@@ -272,7 +284,9 @@ volrend_result volrend_dvr(float3 vertexLocal, float2 uv)
         const float t = iStep * raymarchInfo.numStepsRecip;
         const float3 currPos = lerp(ray.startPos, ray.endPos, t);
 
-        // Perform slice culling (cross section plane)
+        if (isBrickEmpty(currPos))
+            continue;
+
         const float maskVal = getMask(currPos);
         if (maskVal > 0.5)
             continue;
@@ -292,6 +306,8 @@ volrend_result volrend_dvr(float3 vertexLocal, float2 uv)
         // Apply 1D transfer function
 #if !TF2D_ON
         float4 src = getTF1DColour(density);
+        if (_BoundaryAlpha > 0.0)
+            src.a = max(src.a, _BoundaryTex.SampleLevel(sampler_BoundaryTex, currPos, 0).r * _BoundaryAlpha);
 #if !defined(MULTIVOLUME_OVERLAY) && !defined(MULTIVOLUME_ISOLATE)
         if (src.a == 0.0)
             continue;
@@ -308,33 +324,19 @@ volrend_result volrend_dvr(float3 vertexLocal, float2 uv)
 #endif
 #endif
 
-        // Calculate gradient (needed for lighting and 2D transfer functions)
-#if defined(TF2D_ON) || defined(LIGHTING_ON)
-        float3 gradient = getGradient(currPos);
-        // Near a cut, removed material acts like air: add the mask gradient so the cut surface is lit
-        if (maskVal > 0.0)
-            gradient -= getMaskGradient(currPos) * density * 4.0;
-        float gradMag = length(gradient);
-
-        float gradMagNorm = gradMag / 1.75f;
-#endif
-
-        // Apply 2D transfer function
-#if TF2D_ON
-        float4 src = getTF2DColour(density, gradMagNorm);
-        if (src.a == 0.0)
-            continue;
-#endif
-
-        // Apply lighting
+        // Lighting only for samples visible enough to matter (x-ray: most samples are nearly transparent)
 #if defined(LIGHTING_ON)
-        float factor = smoothstep(_LightingGradientThresholdStart, _LightingGradientThresholdEnd, gradMag);
-        float3 shaded = calculateLighting(src.rgb, gradient / gradMag, getLightDirection(-ray.direction), -ray.direction, 0.3f);
-        src.rgb = lerp(src.rgb, shaded, factor);
-#if defined(SHADOWS_ON)
-        float shadow = calculateShadow(currPos, getLightDirection(-ray.direction));
-        src.rgb *= (1.0f - shadow);
-#endif
+        if (src.a > 0.02)
+        {
+            float3 gradient = getGradient(currPos);
+            // Near a cut, removed material acts like air: add the mask gradient so the cut surface is lit
+            if (maskVal > 0.0)
+                gradient -= getMaskGradient(currPos) * density * 4.0;
+            float gradMag = length(gradient);
+            float factor = smoothstep(_LightingGradientThresholdStart, _LightingGradientThresholdEnd, gradMag);
+            float3 shaded = calculateLighting(src.rgb, gradient / gradMag, getLightDirection(-ray.direction), -ray.direction, 0.3f);
+            src.rgb = lerp(src.rgb, shaded, factor);
+        }
 #endif
 
         // Opacity correction

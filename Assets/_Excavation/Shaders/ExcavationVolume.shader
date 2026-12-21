@@ -8,6 +8,9 @@ Shader "Excavation/VolumeRendering"
         _NoiseTex("Noise Texture (Generated)", 2D) = "white" {}
         _TFTex("Transfer Function Texture (Generated)", 2D) = "" {}
         _MaskTex("Excavation Mask (Generated)", 3D) = "black" {}
+        _OccupancyTex("Brick Occupancy (Generated)", 3D) = "white" {}
+        _BoundaryTex("Layer Boundaries (Generated)", 3D) = "black" {}
+        _BoundaryAlpha("Layer boundary opacity", Range(0.0, 1.0)) = 0.0
         _ShadowVolume("Shadow volume Texture (Generated)", 3D) = "" {}
         _SamplingRateMultiplier("Sampling rate multiplier", Range(0.2, 2.0)) = 1.0
         _MinVal("Min val", Range(0.0, 1.0)) = 0.0
@@ -36,7 +39,6 @@ Shader "Excavation/VolumeRendering"
             // Only the variants the excavation view uses (MingRay compiles all of them)
             #define MODE_DVR 1
             #define MULTIVOLUME_NONE 1
-            #pragma multi_compile __ TF2D_ON
             #pragma multi_compile __ LIGHTING_ON
             #pragma multi_compile DEPTHWRITE_ON DEPTHWRITE_OFF
             #pragma multi_compile __ RAY_TERMINATE_ON
