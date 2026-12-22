@@ -13,7 +13,9 @@ RWTexture3D<uint> _Steps;  // R16_UInt or R32_UInt
 uint3 _Size;
 int3 _Min;        // first voxel of the dispatch region
 float3 _Center;   // sphere centre in voxel units
-float _Radius;    // sphere radius in voxel units
+float _Radius;    // sphere radius in mm
+float3 _VoxelSize; // voxel edges in mm, at the block's current scale
+float _EdgeWidth; // anti-aliased rim in mm
 uint _Step;       // current stroke
 
 [numthreads(8, 8, 8)]
@@ -33,7 +35,8 @@ void Carve(uint3 id : SV_DispatchThreadID)
     if (any(p < 0) || any(p >= int3(_Size)))
         return;
     // Anti-aliased edge: partial voxels on the sphere surface get fractional values
-    float v = saturate(_Radius - distance(float3(p) + 0.5, _Center) + 0.5);
+    float d = length((float3(p) + 0.5 - _Center) * _VoxelSize);
+    float v = saturate((_Radius - d) / _EdgeWidth + 0.5);
     if (v > 0)
         _Mask[p] = max(_Mask[p], v);
     if (v >= 0.5 && _Steps[p] == 0)

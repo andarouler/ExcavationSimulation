@@ -149,7 +149,7 @@ MonoBehaviour:
   m_Script: {fileID: 11500000, guid: c8b94f314bacbe84a8ba5ffcd6f783d6, type: 3}
   m_Name: 
   m_EditorClassIdentifier: Assembly-CSharp::VolumeLoader
-  dataset: {fileID: 5022602860645237092, guid: cfa7817e403aea243aeb099c33f3769b, type: 3}
+  dataset: {fileID: 5022602860645237092, guid: 75c32d84b5b9e094eb4efd7cd417a336, type: 3}
   transferFunction: {fileID: 5022602860645237092, guid: 011fc308ad42e5e4283438f3f10a328f, type: 3}
   xrayTransferFunction: {fileID: 5022602860645237092, guid: 77aba299bd1d79349a06a0aa80bd1f9c, type: 3}
   lighting: 1
@@ -163,7 +163,7 @@ Transform:
   serializedVersion: 2
   m_LocalRotation: {x: 0, y: 0, z: 0, w: 1}
   m_LocalPosition: {x: 0, y: 1, z: 0.6}
-  m_LocalScale: {x: 0.4, y: 0.4, z: 0.4}
+  m_LocalScale: {x: 1, y: 1, z: 1}
   m_ConstrainProportionsScale: 0
   m_Children: []
   m_Father: {fileID: 0}

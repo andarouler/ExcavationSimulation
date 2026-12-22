@@ -138,12 +138,18 @@ public class ExcavationVolume : MonoBehaviour
     public void Carve(Vector3 worldCenter, float worldRadius)
     {
         Vector3 center = Vector3.Scale(box.InverseTransformPoint(worldCenter) + Vector3.one * 0.5f, size);
-        float voxelSize = box.TransformVector(1f / size.x, 0f, 0f).magnitude; // voxels are isotropic
-        float radius = worldRadius / voxelSize;
+        // World-space voxel edges in mm, per axis: voxels need not be cubes and the block can be scaled at any time
+        var voxel = new Vector3(
+            box.TransformVector(1f / size.x, 0f, 0f).magnitude,
+            box.TransformVector(0f, 1f / size.y, 0f).magnitude,
+            box.TransformVector(0f, 0f, 1f / size.z).magnitude) * 1000f;
+        float radius = worldRadius * 1000f;
+        float edge = Mathf.Max(voxel.x, voxel.y, voxel.z); // width of the anti-aliased rim
 
-        Vector3Int min = Vector3Int.FloorToInt(center - Vector3.one * (radius + 1f));
-        int extent = Mathf.CeilToInt(2f * radius + 2f);
-        Vector3Int max = min + Vector3Int.one * extent;
+        float outer = radius + 0.5f * edge;
+        var reach = new Vector3(outer / voxel.x, outer / voxel.y, outer / voxel.z);
+        Vector3Int min = Vector3Int.FloorToInt(center - reach);
+        Vector3Int max = Vector3Int.CeilToInt(center + reach);
         if (max.x <= 0 || max.y <= 0 || max.z <= 0 || min.x >= size.x || min.y >= size.y || min.z >= size.z)
             return; // outside the block: no empty steps on the timeline
 
@@ -161,7 +167,9 @@ public class ExcavationVolume : MonoBehaviour
         carveShader.SetInts("_Min", min.x, min.y, min.z);
         carveShader.SetVector("_Center", center);
         carveShader.SetFloat("_Radius", radius);
-        carveShader.Dispatch(carveKernel, Groups(extent), Groups(extent), Groups(extent));
+        carveShader.SetVector("_VoxelSize", voxel);
+        carveShader.SetFloat("_EdgeWidth", edge);
+        carveShader.Dispatch(carveKernel, Groups(max.x - min.x), Groups(max.y - min.y), Groups(max.z - min.z));
     }
 
     public void EndStroke() => inStroke = false;

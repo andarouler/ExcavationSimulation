@@ -51,6 +51,14 @@ public class RenderBenchmark : MonoBehaviour
             yield return null;
         }
 
+        // Conditions give the longest edge in m, whatever the physical size of the dataset
+        float longestEdge = 1f;
+        if (loader != null)
+        {
+            var s = loader.Volume.dataset.scale;
+            longestEdge = Mathf.Max(s.x, s.y, s.z);
+        }
+
         foreach (var quality in qualityLevels)
         {
             int index = Array.IndexOf(QualitySettings.names, quality);
@@ -66,7 +74,7 @@ public class RenderBenchmark : MonoBehaviour
                 string conditionName = distance > 0f ? $"{condition.y} m @ {distance} m" : "no volume";
                 run++;
                 currentDistance = distance;
-                volume.localScale = Vector3.one * condition.y;
+                volume.localScale = Vector3.one * (condition.y / longestEdge);
                 volume.gameObject.SetActive(distance > 0f);
                 string label = $"{run}/{runs}  {quality}  {view}  {conditionName}";
                 yield return new WaitForSecondsRealtime(warmup);
