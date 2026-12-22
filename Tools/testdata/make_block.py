@@ -8,8 +8,10 @@ Writes block (uint16) and labels (uint8: 0 sediment, 1 find, 2 transition zone) 
 MetaImage (.mhd + .raw) plus a MingRay .raw.ini, and a preview PNG with centre slices.
 
 Usage:
-  uv run make_block.py statue_leg_341x341x93_uint8.raw --spacing 1 1 4
-  uv run make_block.py --synthetic
+  uv run make_block.py in/statue_leg_341x341x93_uint8.raw --spacing 1 1 4 --height-mm 400
+  uv run make_block.py --synthetic --height-mm 75
+
+--height-mm sets the size of the block, not of the scanned object: the find is scaled along with it.
 """
 import argparse
 import re
@@ -110,16 +112,22 @@ def build_block(vol, mask, args, rng):
     return np.pad(block, AIR_BORDER), np.pad(labels, AIR_BORDER)
 
 
-def write_volume(stem, data, element_type):
+def write_volume(stem, data, element_type, voxel_mm):
     z, y, x = data.shape
     data.tofile(stem.with_suffix(".raw"))
     stem.with_suffix(".mhd").write_text(
         "ObjectType = Image\nNDims = 3\nBinaryData = True\nBinaryDataByteOrderMSB = False\n"
-        f"DimSize = {x} {y} {z}\nElementSpacing = 1 1 1\nElementType = {element_type}\n"
+        f"DimSize = {x} {y} {z}\nElementSpacing = {voxel_mm} {voxel_mm} {voxel_mm}\nElementType = {element_type}\n"
         f"ElementDataFile = {stem.name}.raw\n"
     )
     fmt = {"MET_USHORT": "uint16", "MET_UCHAR": "uint8"}[element_type]
     Path(str(stem) + ".raw.ini").write_text(f"dimx:{x}\ndimy:{y}\ndimz:{z}\nskip:0\nformat:{fmt}\n")
+
+
+def header_size_mm(path):
+    """Physical size (x, y, z) as a reader of the .mhd sees it: DimSize * ElementSpacing."""
+    header = dict(line.split(" = ", 1) for line in path.read_text().splitlines())
+    return np.array(header["DimSize"].split(), int) * np.array(header["ElementSpacing"].split(), float)
 
 
 def write_preview(path, block, labels):
@@ -142,6 +150,7 @@ def main():
     ap.add_argument("--dims", type=int, nargs=3, metavar=("X", "Y", "Z"))
     ap.add_argument("--dtype", choices=DTYPES, default="uint8")
     ap.add_argument("--spacing", type=float, nargs=3, default=[1, 1, 1], metavar=("SX", "SY", "SZ"))
+    ap.add_argument("--height-mm", type=float, default=400, help="block height (z) without the air border")
     ap.add_argument("--max-size", type=int, default=256, help="longest axis of the find after resampling")
     ap.add_argument("--margin", type=float, default=0.4, help="sediment around the find, fraction of its extent")
     ap.add_argument("--layers", type=int, default=4)
@@ -151,6 +160,8 @@ def main():
     ap.add_argument("--out", type=Path, default=Path(__file__).resolve().parents[2] / "Assets/_Excavation/TestData")
     ap.add_argument("--name", default=None, help="output base name (default: from input)")
     args = ap.parse_args()
+    if not args.height_mm > 0:
+        ap.error("--height-mm must be positive")
     rng = np.random.default_rng(args.seed)
 
     if args.synthetic:
@@ -176,12 +187,18 @@ def main():
 
     args.out.mkdir(parents=True, exist_ok=True)
     block16 = (np.clip(block / np.percentile(block, 99.9), 0, 1) * 65535).astype(np.uint16)
-    write_volume(args.out / f"{name}_block", block16, "MET_USHORT")
-    write_volume(args.out / f"{name}_labels", labels, "MET_UCHAR")
+    voxel_mm = round(args.height_mm / (block.shape[0] - 2 * AIR_BORDER), 6)
+    write_volume(args.out / f"{name}_block", block16, "MET_USHORT", voxel_mm)
+    write_volume(args.out / f"{name}_labels", labels, "MET_UCHAR", voxel_mm)
+    # Self-check: both headers must give the requested height once the air border is removed
+    for part in ("block", "labels"):
+        size_mm = header_size_mm(args.out / f"{name}_{part}.mhd")
+        assert abs(size_mm[2] - 2 * AIR_BORDER * voxel_mm - args.height_mm) < 0.01, f"wrong size in {part} header: {size_mm}"
     write_preview(args.out / f"{name}_preview.png", block16, labels)
     counts = np.bincount(labels.ravel(), minlength=3)
     print(f"{name}: {block.shape[2]}x{block.shape[1]}x{block.shape[0]} voxels, "
           f"sediment {counts[0]}, find {counts[1]}, transition {counts[2]} -> {args.out}")
+    print(f"voxel {voxel_mm} mm, volume incl. air border {size_mm[0]:.1f} x {size_mm[1]:.1f} x {size_mm[2]:.1f} mm")
 
 
 if __name__ == "__main__":
