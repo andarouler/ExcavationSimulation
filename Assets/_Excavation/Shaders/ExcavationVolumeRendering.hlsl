@@ -1,13 +1,14 @@
 // Derived from MingRay (formerly UnityVolumeRendering) VolumeRendering.hlsl
 // Copyright (c) 2019 Matias Lavik, MIT License (see Packages/com.mlavik1.mingray/LICENSE.md)
 // Changes: excavation mask (_MaskTex) skips removed voxels and shades the cut surfaces; empty 8^3 bricks
-// (_OccupancyTex) are skipped; optional layer-boundary overlay (_BoundaryTex); lighting only for visible samples.
+// (_OccupancyTex) are skipped; optional distance tint of cut surfaces (_DistanceTex); solid surfaces are located by bisection; optional layer-boundary overlay (_BoundaryTex); lighting only for visible samples.
 
 
 #include "Packages/com.mlavik1.mingray/Runtime/Shaders/Include/TricubicSampling.cginc"
 #include "Packages/com.mlavik1.mingray/Runtime/Shaders/Include/BackwardsCompatibility.hlsl"
 
 #define AMBIENT_LIGHTING_FACTOR 0.2
+#define SPECULAR_INTENSITY 0.05 // soil is matte; MingRay uses 0.3
 #define JITTER_FACTOR 1.0 // MingRay uses 5 steps; one step hides banding without a noisy, shimmering surface
 
 struct volrend_result
@@ -48,6 +49,15 @@ Texture3D _OccupancyTex;
 // Sediment layer boundaries (smoothed gradient magnitude, 0..1) and their opacity (0 = off)
 Texture3D _BoundaryTex;       SamplerState sampler_BoundaryTex;
 float _BoundaryAlpha;
+
+// Distance to the find in 0.1 mm steps, capped at 20 mm (make_block.py)
+Texture3D _DistanceTex;       SamplerState sampler_DistanceTex;
+float _DistanceTint; // 0 = off
+
+float getDistanceMm(float3 pos)
+{
+    return _DistanceTex.SampleLevel(sampler_DistanceTex, pos, 0).r * 25.5;
+}
 
 bool isBrickEmpty(float3 pos)
 {
@@ -262,6 +272,22 @@ float localToDepth(float3 localPos)
 #endif
 }
 
+#define SOLID_ALPHA 0.5 // samples at least this opaque form a surface
+
+bool isSolid(float3 pos)
+{
+    return getMask(pos) <= 0.5 && getTF1DColour(getDensity(pos)).a > SOLID_ALPHA;
+}
+
+// Points into the material. Near a cut, removed material acts like air: the mask gradient is added.
+float3 getSurfaceGradient(float3 pos, float maskVal, float density)
+{
+    float3 gradient = -getGradient(pos); // MingRay stores it pointing towards lower density
+    if (maskVal > 0.0)
+        gradient -= getMaskGradient(pos) * density * 4.0;
+    return gradient;
+}
+
 // Direct Volume Rendering
 volrend_result volrend_dvr(float3 vertexLocal, float2 uv)
 {
@@ -275,14 +301,20 @@ volrend_result volrend_dvr(float3 vertexLocal, float2 uv)
     float3 lightDir = normalize(ObjSpaceViewDir(float4(float3(0.0f, 0.0f, 0.0f), 0.0f)));
 
     // Create a small random offset in order to remove artifacts
+    const float3 entryPos = ray.startPos;
     ray.startPos += (JITTER_FACTOR * ray.direction * raymarchInfo.stepSize) * getNoise(float2(uv.x, uv.y)).r;
 
     float4 col = float4(0.0f, 0.0f, 0.0f, 0.0f);
-    float tDepth = raymarchInfo.numStepsRecip * (raymarchInfo.numSteps - 1);
+    float3 depthPos = ray.endPos;
+    bool depthFound = false;
+    bool insideSolid = false; // was the previous sample solid?
+    bool cutSurface = false;  // did the ray enter the solid through a cut?
     for (int iStep = 0; iStep < raymarchInfo.numSteps; iStep++)
     {
         const float t = iStep * raymarchInfo.numStepsRecip;
         const float3 currPos = lerp(ray.startPos, ray.endPos, t);
+        const bool wasInsideSolid = insideSolid;
+        insideSolid = false;
 
         if (isBrickEmpty(currPos))
             continue;
@@ -306,6 +338,38 @@ volrend_result volrend_dvr(float3 vertexLocal, float2 uv)
         // Apply 1D transfer function
 #if !TF2D_ON
         float4 src = getTF1DColour(density);
+        float3 samplePos = currPos;
+        float sampleMask = maskVal;
+        float sampleDensity = density;
+        insideSolid = src.a > SOLID_ALPHA;
+        // Soft edge right in front of a surface: the next step finds the surface itself
+        if (!insideSolid && src.a > 0.0 && isSolid(lerp(ray.startPos, ray.endPos, t + raymarchInfo.numStepsRecip)))
+            continue;
+        if (insideSolid && !wasInsideSolid)
+        {
+            // The step is longer than the soft edge of a surface, so the first solid sample lies at a random
+            // depth in it. Bisect to the surface and take the colour from fixed depth below it; otherwise
+            // colour, light and distance tint flicker from pixel to pixel.
+            float3 outside = iStep > 0 ? lerp(ray.startPos, ray.endPos, t - raymarchInfo.numStepsRecip) : entryPos;
+            for (int i = 0; i < 5; i++)
+            {
+                const float3 middle = 0.5 * (outside + samplePos);
+                if (isSolid(middle))
+                    samplePos = middle;
+                else
+                    outside = middle;
+            }
+            sampleMask = getMask(samplePos);
+            cutSurface = sampleMask > 0.25;
+
+            const float3 inward = getSurfaceGradient(samplePos, sampleMask, density);
+            const float3 below = samplePos + inward / max(length(inward), 1e-6) * 1.5 / _TextureSize;
+            if (isSolid(below)) // not for walls thinner than that
+            {
+                sampleDensity = getDensity(below);
+                src = getTF1DColour(sampleDensity);
+            }
+        }
         if (_BoundaryAlpha > 0.0)
             src.a = max(src.a, _BoundaryTex.SampleLevel(sampler_BoundaryTex, currPos, 0).r * _BoundaryAlpha);
 #if !defined(MULTIVOLUME_OVERLAY) && !defined(MULTIVOLUME_ISOLATE)
@@ -328,16 +392,21 @@ volrend_result volrend_dvr(float3 vertexLocal, float2 uv)
 #if defined(LIGHTING_ON)
         if (src.a > 0.02)
         {
-            float3 gradient = getGradient(currPos);
-            // Near a cut, removed material acts like air: add the mask gradient so the cut surface is lit
-            if (maskVal > 0.0)
-                gradient -= getMaskGradient(currPos) * density * 4.0;
+            float3 gradient = getSurfaceGradient(samplePos, sampleMask, sampleDensity);
             float gradMag = length(gradient);
             float factor = smoothstep(_LightingGradientThresholdStart, _LightingGradientThresholdEnd, gradMag);
-            float3 shaded = calculateLighting(src.rgb, gradient / gradMag, getLightDirection(-ray.direction), -ray.direction, 0.3f);
+            float3 shaded = calculateLighting(src.rgb, gradient / gradMag, getLightDirection(-ray.direction), -ray.direction, SPECULAR_INTENSITY);
             src.rgb = lerp(src.rgb, shaded, factor);
         }
 #endif
+
+        // Debug view of the distance field on cut surfaces: red 0 mm, yellow 10 mm, green 20 mm
+        if (_DistanceTint > 0.0 && insideSolid && cutSurface)
+        {
+            const float d = saturate(getDistanceMm(samplePos) / 20.0) * 2.0;
+            const float brightness = 0.1 + dot(src.rgb, float3(0.3, 0.6, 0.1));
+            src.rgb = lerp(src.rgb, float3(saturate(2.0 - d), saturate(d), 0.0) * brightness, 0.8 * _DistanceTint);
+        }
 
         // Opacity correction
         float blendFactor = 1.0f / _SamplingRateMultiplier;
@@ -345,8 +414,10 @@ volrend_result volrend_dvr(float3 vertexLocal, float2 uv)
         src.rgb *= src.a;
         col = (1.0f - col.a) * src + col;
 
-        if (col.a > 0.15 && t < tDepth) {
-            tDepth = t;
+        if (col.a > 0.15 && !depthFound)
+        {
+            depthFound = true;
+            depthPos = samplePos;
         }
 
         // Early ray termination
@@ -361,9 +432,9 @@ volrend_result volrend_dvr(float3 vertexLocal, float2 uv)
     volrend_result output;
     output.colour = col;
 #if DEPTHWRITE_ON
-    tDepth += (step(col.a, 0.0) * 1000.0); // Write large depth if no hit
-    const float3 depthPos = lerp(ray.startPos, ray.endPos, tDepth) - float3(0.5f, 0.5f, 0.5f);
-    output.depth = localToDepth(depthPos);
+    if (col.a <= 0.0)
+        depthPos = lerp(ray.startPos, ray.endPos, 1000.0); // Write large depth if no hit
+    output.depth = localToDepth(depthPos - 0.5);
 #endif
     return output;
 }

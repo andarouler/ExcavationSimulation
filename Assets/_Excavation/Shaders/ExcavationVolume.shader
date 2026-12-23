@@ -10,6 +10,8 @@ Shader "Excavation/VolumeRendering"
         _MaskTex("Excavation Mask (Generated)", 3D) = "black" {}
         _OccupancyTex("Brick Occupancy (Generated)", 3D) = "white" {}
         _BoundaryTex("Layer Boundaries (Generated)", 3D) = "black" {}
+        _DistanceTex("Distance to the find (Generated)", 3D) = "white" {}
+        _DistanceTint("Debug tint of cut surfaces by distance", Range(0.0, 1.0)) = 0.0
         _BoundaryAlpha("Layer boundary opacity", Range(0.0, 1.0)) = 0.0
         _ShadowVolume("Shadow volume Texture (Generated)", 3D) = "" {}
         _SamplingRateMultiplier("Sampling rate multiplier", Range(0.2, 2.0)) = 1.0
