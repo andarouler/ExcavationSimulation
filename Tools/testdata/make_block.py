@@ -4,7 +4,8 @@
 # ///
 """Embed a CT-scanned object in a synthetic sediment block.
 
-Writes block (uint16) and labels (uint8: 0 sediment, 1 find, 2 transition zone) as
+Writes block (uint16), labels (uint8: 0 sediment, 1 find, 2 transition zone) and distance (uint8:
+distance to the find in 0.1 mm steps, capped at 20 mm, 0 only inside the find) as
 MetaImage (.mhd + .raw) plus a MingRay .raw.ini, and a preview PNG with centre slices.
 
 Usage:
@@ -21,6 +22,8 @@ import numpy as np
 from PIL import Image
 from scipy import ndimage as ndi
 
+DISTANCE_STEP_MM = 0.1  # the shader assumes the same step, see ExcavationVolumeRendering.hlsl
+DISTANCE_CAP_MM = 20
 AIR_BORDER = 2  # voxels of value 0 around the block
 DTYPES = {"uint8": np.uint8, "uint16": np.uint16, "int16": np.int16, "float32": np.float32}
 
@@ -112,6 +115,13 @@ def build_block(vol, mask, args, rng):
     return np.pad(block, AIR_BORDER), np.pad(labels, AIR_BORDER)
 
 
+def distance_field(find, voxel_mm):
+    """Distance from each voxel centre to the nearest find voxel centre, in DISTANCE_STEP_MM."""
+    mm = np.minimum(ndi.distance_transform_edt(~find, sampling=voxel_mm), DISTANCE_CAP_MM)
+    steps = np.round(mm / DISTANCE_STEP_MM).astype(np.uint8)
+    return np.where(find, 0, np.maximum(steps, 1)).astype(np.uint8)
+
+
 def write_volume(stem, data, element_type, voxel_mm):
     z, y, x = data.shape
     data.tofile(stem.with_suffix(".raw"))
@@ -130,17 +140,19 @@ def header_size_mm(path):
     return np.array(header["DimSize"].split(), int) * np.array(header["ElementSpacing"].split(), float)
 
 
-def write_preview(path, block, labels):
+def write_preview(path, block, labels, distance):
     colors = np.array([[0, 0, 0], [255, 60, 60], [255, 200, 0]], np.uint8)
     tiles = []
     for axis in range(3):
         idx = block.shape[axis] // 2
         g = np.take(block, idx, axis) / 65535 * 255
         lab = colors[np.take(labels, idx, axis)]
-        tiles.append([np.repeat(g[..., None], 3, -1).astype(np.uint8), (0.5 * g[..., None] + 0.5 * lab).astype(np.uint8)])
+        t = np.take(distance, idx, axis)[..., None] * DISTANCE_STEP_MM / DISTANCE_CAP_MM * 2  # red, yellow, green as in the shader
+        dist = np.concatenate([np.clip(2 - t, 0, 1), np.clip(t, 0, 1), np.zeros_like(t)], -1) * 255
+        tiles.append([np.repeat(g[..., None], 3, -1).astype(np.uint8), (0.5 * g[..., None] + 0.5 * lab).astype(np.uint8), dist.astype(np.uint8)])
     h = max(t[0].shape[0] for t in tiles)
     padded = [[np.pad(im, ((0, h - im.shape[0]), (0, 4), (0, 0))) for im in t] for t in tiles]
-    Image.fromarray(np.vstack([np.hstack([t[i] for t in padded]) for i in range(2)])).save(path)
+    Image.fromarray(np.vstack([np.hstack([t[i] for t in padded]) for i in range(3)])).save(path)
 
 
 def main():
@@ -190,11 +202,14 @@ def main():
     voxel_mm = round(args.height_mm / (block.shape[0] - 2 * AIR_BORDER), 6)
     write_volume(args.out / f"{name}_block", block16, "MET_USHORT", voxel_mm)
     write_volume(args.out / f"{name}_labels", labels, "MET_UCHAR", voxel_mm)
-    # Self-check: both headers must give the requested height once the air border is removed
-    for part in ("block", "labels"):
+    distance = distance_field(labels == 1, voxel_mm)
+    assert ((distance == 0) == (labels == 1)).all() and distance.max() <= DISTANCE_CAP_MM / DISTANCE_STEP_MM
+    write_volume(args.out / f"{name}_distance", distance, "MET_UCHAR", voxel_mm)
+    # Self-check: all headers must give the requested height once the air border is removed
+    for part in ("block", "labels", "distance"):
         size_mm = header_size_mm(args.out / f"{name}_{part}.mhd")
         assert abs(size_mm[2] - 2 * AIR_BORDER * voxel_mm - args.height_mm) < 0.01, f"wrong size in {part} header: {size_mm}"
-    write_preview(args.out / f"{name}_preview.png", block16, labels)
+    write_preview(args.out / f"{name}_preview.png", block16, labels, distance)
     counts = np.bincount(labels.ravel(), minlength=3)
     print(f"{name}: {block.shape[2]}x{block.shape[1]}x{block.shape[0]} voxels, "
           f"sediment {counts[0]}, find {counts[1]}, transition {counts[2]} -> {args.out}")

@@ -17,6 +17,38 @@ float _Radius;    // sphere radius in mm
 float3 _VoxelSize; // voxel edges in mm, at the block's current scale
 float _EdgeWidth; // anti-aliased rim in mm
 uint _Step;       // current stroke
+Texture3D<float> _Data;            // normalised density
+Texture3D<float> _Labels;          // R8: 0 sediment, 1 find, 2 transition zone; 1x1x1 black if there are none
+
+// Counters of the current stroke, read back asynchronously:
+//   0 removed, 1 find, 2 transition, 3-8 sum of removed find voxel indices as (low, high) per axis
+RWStructuredBuffer<uint> _Counts;
+
+// 64-bit sum: the add that wraps the low word carries into the high word
+void AddWide(uint slot, uint value)
+{
+    uint old;
+    InterlockedAdd(_Counts[slot], value, old);
+    if (old + value < old)
+        InterlockedAdd(_Counts[slot + 1], 1);
+}
+
+void CountRemoved(int3 p)
+{
+    uint label = (uint)round(_Labels.Load(int4(p, 0)) * 255);
+    if (label == 0 && _Data.Load(int4(p, 0)) == 0)
+        return; // air
+    InterlockedAdd(_Counts[0], 1);
+    if (label == 1)
+    {
+        InterlockedAdd(_Counts[1], 1);
+        AddWide(3, p.x);
+        AddWide(5, p.y);
+        AddWide(7, p.z);
+    }
+    else if (label == 2)
+        InterlockedAdd(_Counts[2], 1);
+}
 
 [numthreads(8, 8, 8)]
 void Clear(uint3 id : SV_DispatchThreadID)
@@ -40,7 +72,10 @@ void Carve(uint3 id : SV_DispatchThreadID)
     if (v > 0)
         _Mask[p] = max(_Mask[p], v);
     if (v >= 0.5 && _Steps[p] == 0)
+    {
         _Steps[p] = _Step;
+        CountRemoved(p);
+    }
 }
 
 // Mask = voxels removed up to and including _Step
@@ -63,7 +98,6 @@ void Discard(uint3 id : SV_DispatchThreadID)
 }
 
 // ---- Rendering helpers, rebuilt when the data or the transfer function changes ----
-Texture3D<float> _Data;            // normalised density
 Texture2D<float4> _TF;             // 1D transfer function (v = 0)
 SamplerState my_linear_clamp_sampler;
 RWTexture3D<float> _Boundary;      // R8: sediment layer boundaries

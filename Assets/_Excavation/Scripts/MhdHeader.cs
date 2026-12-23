@@ -5,6 +5,7 @@ using System.IO;
 using System.Linq;
 using MingRay;
 using UnityEngine;
+using UnityEngine.Experimental.Rendering;
 
 // MetaImage (.mhd) text header with its separate raw data file. Works at runtime and in the editor.
 // Throws InvalidDataException for anything it cannot load correctly.
@@ -110,6 +111,32 @@ public class MhdHeader
             throw new InvalidDataException($"Could not read '{DataPath}'");
         dataset.scale = SizeMetres;
         return dataset;
+    }
+
+    // Per-voxel bytes (labels, distances) as an R8 texture; a shader reads value / 255
+    public Texture3D LoadTexture()
+    {
+        if (Format != DataContentFormat.Uint8)
+            throw new InvalidDataException($"'{DataPath}' must be MET_UCHAR to be loaded as a texture");
+        int limit = SystemInfo.maxTexture3DSize;
+        if (Mathf.Max(Dimensions.x, Dimensions.y, Dimensions.z) > limit)
+            throw new InvalidDataException($"'{DataPath}' exceeds the 3D texture limit of {limit} voxels per axis");
+
+        byte[] bytes;
+        using (var reader = new BinaryReader(File.OpenRead(DataPath)))
+        {
+            reader.BaseStream.Seek(SkipBytes, SeekOrigin.Begin);
+            bytes = reader.ReadBytes(Dimensions.x * Dimensions.y * Dimensions.z);
+        }
+        var texture = new Texture3D(Dimensions.x, Dimensions.y, Dimensions.z, GraphicsFormat.R8_UNorm, TextureCreationFlags.None)
+        {
+            name = Path.GetFileNameWithoutExtension(DataPath),
+            wrapMode = TextureWrapMode.Clamp,
+            filterMode = FilterMode.Bilinear,
+        };
+        texture.SetPixelData(bytes, 0);
+        texture.Apply(false);
+        return texture;
     }
 
     static InvalidDataException Error(string path, string message) => new($"{Path.GetFileName(path)}: {message}");

@@ -7,12 +7,13 @@ using UnityEngine.InputSystem;
 public class ExcavationTool : MonoBehaviour
 {
     public ExcavationVolume target;
-    public float radius = 0.015f;
+    [Tooltip("Size in the hand; scaling the block does not change it")]
+    public float radiusMm = 15f;
     [Tooltip("Tool centre relative to the controller")]
     public Vector3 tipOffset = new Vector3(0f, 0f, 0.06f);
     [Tooltip("Rig object the tool attaches to at start")]
     public string controllerName = "Right Controller";
-    public float minRadius = 0.005f, maxRadius = 0.1f;
+    public float minRadiusMm = 5f, maxRadiusMm = 100f;
     [Tooltip("Radius change per second while Y / X is held, relative")]
     public float resizeRate = 1f;
 
@@ -29,7 +30,7 @@ public class ExcavationTool : MonoBehaviour
         else
             Debug.LogWarning($"ExcavationTool: '{controllerName}' not found, tool stays in place");
         transform.localPosition = tipOffset;
-        transform.localScale = Vector3.one * radius * 2f;
+        ShowSize();
 
         dig = new InputAction(binding: "<XRController>{RightHand}/{TriggerButton}");
         dig.AddBinding("<Keyboard>/space");
@@ -55,14 +56,16 @@ public class ExcavationTool : MonoBehaviour
         float resize = (grow.IsPressed() ? 1f : 0f) - (shrink.IsPressed() ? 1f : 0f);
         if (resize != 0f)
         {
-            radius = Mathf.Clamp(radius * Mathf.Exp(resize * resizeRate * Time.deltaTime), minRadius, maxRadius);
-            transform.localScale = Vector3.one * radius * 2f;
+            radiusMm = Mathf.Clamp(radiusMm * Mathf.Exp(resize * resizeRate * Time.deltaTime), minRadiusMm, maxRadiusMm);
+            ShowSize();
         }
         if (dig.IsPressed())
-            target.Carve(transform.position, radius);
+            target.Carve(new Pose(transform.position, transform.rotation), radiusMm, "sphere");
         else if (dig.WasReleasedThisFrame())
             target.EndStroke();
     }
+
+    void ShowSize() => transform.localScale = Vector3.one * (radiusMm * 0.002f); // unit sphere, mm radius to m diameter
 
     void OnDestroy()
     {
