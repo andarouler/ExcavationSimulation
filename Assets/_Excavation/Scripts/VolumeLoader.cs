@@ -22,6 +22,11 @@ public class VolumeLoader : MonoBehaviour
     [Tooltip("Grip grabs, moves and rotates the block; both grips scale it")]
     public bool grabbable = true;
 
+    [Tooltip("Largest block scale: the tool keeps its size, so a larger block means finer work")]
+    public float maxScale = 4f;
+    [Tooltip("Optional; the held block does not pass through the colliders below this object")]
+    public Transform obstacles;
+
     VolumeRenderedObject volume;
     public VolumeRenderedObject Volume => volume;
     InputAction toggleXray;
@@ -56,8 +61,12 @@ public class VolumeLoader : MonoBehaviour
     void MakeGrabbable()
     {
         // Collider first: the interactable collects child colliders when it is added
-        volume.meshRenderer.gameObject.AddComponent<BoxCollider>(); // unit cube = the block
-        gameObject.AddComponent<XRGeneralGrabTransformer>().allowTwoHandedScaling = true;
+        var block = volume.meshRenderer.gameObject.AddComponent<BoxCollider>(); // unit cube = the block
+        var transformer = gameObject.AddComponent<XRGeneralGrabTransformer>();
+        transformer.allowTwoHandedScaling = true;
+        transformer.maximumScaleRatio = maxScale;
+        if (obstacles != null)
+            gameObject.AddComponent<BlockCollision>().Initialize(block, obstacles); // after the general transformer
         var grab = gameObject.AddComponent<XRGrabInteractable>();
         grab.selectMode = InteractableSelectMode.Multiple;
         grab.movementType = XRBaseInteractable.MovementType.Instantaneous;
